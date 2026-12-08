@@ -2,7 +2,17 @@
 const $=s=>document.querySelector(s);
 const S={view:'hub',items:[],trash:[],trashSelected:new Set(),selected:new Set(),cats:['General'],cat:localStorage.getItem('sh_hub')||'General',grp:localStorage.getItem('sh_grp')||'date',srt:localStorage.getItem('sh_srt')||'new',trashType:localStorage.getItem('sh_trash_type')||'all',trashGroup:localStorage.getItem('sh_trash_group')||'date',trashSort:localStorage.getItem('sh_trash_sort')||'new',renaming:null,hgrp:localStorage.getItem('sh_hgrp')||'none',hsrt:localStorage.getItem('sh_hsrt')||'old',type:'all',q:'',ver:null,busy:0,hold:0,seq:0,dseq:0,authFail:false,sideCollapsed:localStorage.getItem('sh_side_collapsed')==='1'};
 const COMPACT_KEY='sh_compact';
+const MOBILE=matchMedia('(max-width:720px)');
 document.body.classList.toggle('compact',localStorage.getItem(COMPACT_KEY)==='1');
+/* Fold state: a global default plus per-item overrides, so "Fold all" / "Unfold all" are instant and single cards can still differ. */
+const FOLD_KEY='sh_fold',PEEK_KEY='sh_peek';
+const FOLD=(()=>{try{const o=JSON.parse(localStorage.getItem(FOLD_KEY)||'{}');return{def:!!o.def,ov:o.ov&&typeof o.ov==='object'?o.ov:{}}}catch(e){return{def:false,ov:{}}}})();
+const saveFold=()=>{try{localStorage.setItem(FOLD_KEY,JSON.stringify(FOLD))}catch(e){}};
+const isFolded=id=>Object.prototype.hasOwnProperty.call(FOLD.ov,id)?!!FOLD.ov[id]:FOLD.def;
+const setFold=(id,v)=>{if(v===FOLD.def)delete FOLD.ov[id];else FOLD.ov[id]=v;saveFold()};
+const foldAll=v=>{FOLD.def=v;FOLD.ov={};saveFold();hidePeek(true);render()};
+const peekOn=()=>{try{return localStorage.getItem(PEEK_KEY)!=='0'}catch(e){return true}};
+const canHover=()=>matchMedia('(hover:hover) and (pointer:fine)').matches;
 const D={id:null,rootId:null,data:null,sig:'',cache:{},selected:new Set(),downloading:false};     // Drive view state (cache = instant folder navigation)
 const SY={n:0,last:0,err:'',until:0,show:0,t:0,trayState:''};       // sync indicator state
 let SET={connected:false},FS=[];
@@ -10,6 +20,7 @@ const CE=new Map();                                           // card element ca
 
 /* ---------- helpers ---------- */
 const IC={
+  panel:'<rect x="3" y="4" width="18" height="16" rx="3.5"/><path d="M9.5 4v16"/>',
   more:'<circle cx="12" cy="5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="19" r="1.2"/>',
   wand:'<path d="m15 4 1 2 2 1-2 1-1 2-1-2-2-1 2-1Z"/><path d="m4 20 11-11"/><path d="M18 14l.6 1.4L20 16l-1.4.6L18 18l-.6-1.4L16 16l1.4-.6Z"/>',
   tune:'<path d="M4 7h10"/><path d="M18 7h2"/><circle cx="16" cy="7" r="2"/><path d="M4 17h2"/><path d="M10 17h10"/><circle cx="8" cy="17" r="2"/>',
@@ -82,6 +93,8 @@ const KIND={img:'png jpg jpeg gif webp svg bmp ico heic',doc:'doc docx pdf txt m
 const kindOf=n=>{const e=(n.includes('.')?n.split('.').pop():'').toLowerCase();return Object.keys(KIND).find(k=>KIND[k].split(' ').includes(e))||''};
 const ext=n=>(n.includes('.')?n.split('.').pop():'file').slice(0,4).toUpperCase();
 const readB64=f=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.onerror=rej;r.readAsDataURL(f)});
+const BIG_UPLOAD=20e6,CHUNK=16*1024*1024;   // CHUNK must be a multiple of 256 KiB; files above BIG_UPLOAD stream to Drive in chunks (no size limit)
+
 function b64blob(b,m){const a=atob(b),u=new Uint8Array(a.length);for(let i=0;i<a.length;i++)u[i]=a.charCodeAt(i);return new Blob([u],{type:m})}
 const stamp=()=>new Date().toISOString().slice(0,19).replace(/[:T]/g,'-');
 function flash(n){n.classList.remove('flash');void n.offsetWidth;n.classList.add('flash')}
@@ -104,13 +117,77 @@ async function api(action,body={},o={}){   // the Electron main process talks to
   if(!SET.connected)throw new Error('Not connected');
   const track=!o.quiet,spin=track&&!o.bg;    // quiet: image loads. bg: background polling (updates the time, never spins)
   if(spin){SY.n++;paintSync()}
-  try{const j=await window.desk.call({action,...body});if(!j)throw new Error('No response');if(j.error)throw new Error(j.error);if(track){SY.last=Date.now();SY.err=''}return j}
-  catch(e){if(track)SY.err=e.message||'Error';throw e}
+  const act=spin?actStart(action,body):null;
+  try{const j=await callRetry(action,body);if(!j)throw new Error('No response');if(j.error)throw friendlyErr(j.error);if(track){SY.last=Date.now();SY.err=''}actEnd(act,true);return j}
+  catch(e){if(track)SY.err=e.message||'Error';actEnd(act,false,e.message);throw e}
   finally{if(track){if(spin)SY.n=Math.max(0,SY.n-1);paintSync()}}}
+
+/* ---------- Sync activity (like Google Drive's "Sync activity" tab) ---------- */
+const ACT_KEY='sh_activity',ACT_MAX=200;
+let ACT=(()=>{try{const a=JSON.parse(localStorage.getItem(ACT_KEY)||'[]');return Array.isArray(a)?a.filter(x=>x&&x.id).map(x=>x.status==='syncing'?{...x,status:'failed',error:'Interrupted'}:x):[]}catch(e){return[]}})();
+const ACT_LABELS={add:'Saved snippet',upload:'Uploaded',update:'Updated',bulkupdate:'Updated items',del:'Moved to Trash',bulkdel:'Moved to Trash',renamecat:'Renamed hub',delcat:'Deleted hub',addcat:'Created hub',trashrestore:'Restored',restore:'Restored',purge:'Deleted permanently',trashpurge:'Deleted permanently',dmove:'Moved in Drive',dmkdir:'Created folder',drename:'Renamed in Drive',ddel:'Deleted in Drive',dupload:'Uploaded to Drive',file:'Downloaded'};
+const ACT_SKIP=new Set(['upbegin','upchunk','list','ping','dlist','trashlist','logs','thumb','preview','dloc','locate']);
+const saveAct=()=>{try{localStorage.setItem(ACT_KEY,JSON.stringify(ACT.slice(0,ACT_MAX)))}catch(e){}};
+function actStart(action,b){
+  if(ACT_SKIP.has(action)||((action==='upload'||action==='dupload')&&b.fid))return null;
+  const first=t=>String(t||'').split('\n').find(x=>x.trim())||'';
+  const name=b.name||(b.comment&&String(b.comment))||first(b.text)||(b.to&&String(b.to))||(b.ids?b.ids.length+' items':'')||(b.id?'Item':'')||'',
+        size=b.b64?Math.round(b.b64.length*0.75):b.text?new Blob([b.text]).size:0;
+  const a={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),ts:Date.now(),label:ACT_LABELS[action]||action,name:name.slice(0,120),size,status:'syncing',action};
+  if(!ACT.some(x=>x.status==='syncing'))ACT_BATCH={total:0,done:0};   // a fresh burst of work starts a fresh percentage
+  ACT_BATCH.total++;
+  ACT.unshift(a);if(ACT.length>ACT_MAX)ACT.length=ACT_MAX;actChanged();return a}
+let ACT_BATCH={total:0,done:0};
+const folderFrac=f=>{const m=/^(\d+)\/(\d+)$/.exec(f.progress||'');return m?{done:+m[1],total:+m[2]}:null};
+/* Real progress only: finished operations in this burst + files done in syncing folders */
+function syncProgress(){
+  let done=ACT_BATCH.done,total=ACT_BATCH.total;
+  if(!ACT.some(x=>x.status==='syncing')){done=0;total=0}
+  for(const a of ACT)if(a.status==='syncing'&&a.pct!=null)done+=a.pct/100;
+  for(const f of FS){if(f.status!=='syncing')continue;const fr=folderFrac(f);if(fr){done+=fr.done;total+=fr.total}else total+=1}
+  return{done,total,pct:total?Math.min(100,Math.floor(done/total*100)):0}}
+function actEnd(a,ok,err){if(!a)return;ACT_BATCH.done++;a.status=ok?'done':'failed';a.end=Date.now();if(!ok)a.error=err||'Failed';actChanged()}
+let actT=0;
+function actChanged(){clearTimeout(actT);actT=setTimeout(()=>{saveAct();if(S.view==='activity')renderActivity()},120)}
+function syncSummary(){
+  const working=SY.n>0||UP.summary().n>0||FS.some(f=>f.status==='syncing'&&f.progress),bad=SY.err||FS.some(f=>f.status==='error'),queued=pendingQueueCount();
+  if(!SET.connected)return{k:'off',t:'Not connected',s:'Open Settings to connect your Google Drive.'};
+  if(working)return{k:'spin',t:'Syncing…',s:(()=>{const p=syncProgress();return p.total?`${p.done} of ${p.total} item${p.total===1?'':'s'} · ${p.pct}%`:'Working…'})(),pct:syncProgress().pct};
+  if(bad)return{k:'err',t:'Sync problem',s:SY.err||'A folder failed to sync. Click Sync now to retry.'};
+  if(queued>0)return{k:'queue',t:queued+' waiting to sync',s:'Kept safely on this device until you are back online.'};
+  const last=Math.max(SY.last,...FS.map(f=>f.lastSync||0),0);
+  return{k:'ok',t:'Up to date',s:last?'Synced '+agoS(last):'Everything is in sync'}}
+function renderActivity(){
+  const box=$('#activity');if(!box)return;
+  $('#ptitle').textContent='Sync activity';$('#psub').textContent='Everything Sync Hub saved or synced from this device';
+  const sm=syncSummary(),queued=Math.max(0,pendingQueueCount());
+const folderRows=FS.filter(f=>f.status==='syncing'||f.status==='error').map(f=>{const fr=folderFrac(f);return{id:'f'+f.id,ts:f.lastSync||Date.now(),label:f.status==='error'?'Folder problem':'Syncing folder'+(fr?` · ${fr.done} of ${fr.total} files`:''),name:f.name||f.path||'Folder',size:0,status:f.status==='error'?'failed':'syncing',error:f.error||f.msg||'',pct:fr?Math.floor(fr.done/fr.total*100):null}});
+  const rows=[...folderRows,...ACT];
+  const stIc={ok:'check',spin:'sync',err:'x',queue:'upload',off:'gear'}[sm.k];
+  const statusCell=a=>a.status==='syncing'?el('span',{class:'act-st spin'},icon('sync',14),a.pct!=null?a.pct+'%':'Syncing'):a.status==='failed'?el('span',{class:'act-st bad',title:a.error||''},icon('x',14),'Failed',a.jobId&&UP.get(a.jobId)?el('button',{class:'act-retry',type:'button',onclick:()=>UP.retry(a.jobId)},'Retry'):''):el('span',{class:'act-st ok'},icon('check',14),'Synced');
+  box.replaceChildren(
+    el('div',{class:'act-hero '+sm.k},el('span',{class:'act-badge'},icon(stIc,22)),
+      el('div',{class:'act-hero-t'},el('h2',{},sm.t,sm.k==='spin'?el('span',{class:'act-pct'},sm.pct+'%'):''),el('p',{},sm.s),
+        sm.k==='spin'?el('div',{class:'act-bar',role:'progressbar','aria-valuemin':'0','aria-valuemax':'100','aria-valuenow':String(sm.pct)},el('i',{style:'width:'+Math.max(sm.pct,4)+'%'})):''),
+      el('span',{class:'sp'}),
+      el('button',{class:'act-now',onclick:()=>$('#syncdock').click()},icon('sync',15),'Sync now'),
+      rows.length?el('button',{class:'act-clear',onclick:()=>{ACT=[];saveAct();renderActivity()}},'Clear'):''),
+    queued>0?el('div',{class:'act-note'},icon('upload',15),`${queued} snippet${queued===1?'':'s'} queued offline. They upload automatically when sync succeeds.`):'',
+    el('div',{class:'act-table'},
+      el('div',{class:'act-row head'},el('span',{},'Name'),el('span',{class:'c-size'},'File size'),el('span',{class:'c-when'},'When'),el('span',{class:'c-status'},'Status')),
+      ...(rows.length?rows.map(a=>el('div',{class:'act-row '+a.status},
+        el('span',{class:'act-name'},el('b',{},a.name||a.label),el('small',{},a.label+(a.status==='failed'&&a.error?' · '+a.error:'')),
+          a.status==='syncing'?el('div',{class:'act-bar thin'+(a.pct==null?' indet':''),role:'progressbar','aria-label':'Progress',...(a.pct==null?{}:{'aria-valuenow':String(a.pct),'aria-valuemin':'0','aria-valuemax':'100'})},el('i',{style:a.pct==null?'':'width:'+Math.max(a.pct,4)+'%'})):''),
+        el('span',{class:'c-size'},a.size?fmtSize(a.size):'–'),
+        el('span',{class:'c-when',title:new Date(a.ts).toLocaleString()},ago(a.ts)),
+        el('span',{class:'c-status'},statusCell(a)))):
+        [el('div',{class:'act-empty'},
+          el('div',{class:'act-art'},icon('sync',34)),
+          el('b',{},'No activity yet'),el('p',{},'Activities on your files and folders will show up here.'))])))}
 
 function paintSync(){
   const d=$('#syncdock');if(!d)return;
-  const now=Date.now(),working=SY.n>0||FS.some(f=>f.status==='syncing'&&f.progress);   // idle folder checks don't spin it
+  const now=Date.now(),working=SY.n>0||UP.summary().n>0||FS.some(f=>f.status==='syncing'&&f.progress);   // idle folder checks don't spin it
   if(working)SY.until=now+900;                                   // always finish a full roll
   const spin=working||now<SY.until;
   const wait=Math.max(SY.until,SY.show)-now;
@@ -122,11 +199,11 @@ function paintSync(){
   if(SY.trayState!==state){SY.trayState=state;window.desk.setTrayStatus(state)}
   d.className='syncdock '+state+(now<SY.show?' show':'');
   const queuedLabel=queued>0?` · ${queued} queued`:'';
-  const txt=!SET.connected?'Not connected'+queuedLabel:spin?'Syncing…':bad?'Sync problem'+queuedLabel+' · click to retry':queued>0?`${queued} queued · waiting to sync`:last?'Synced '+agoS(last):'Not synced yet';
+  const txt=!SET.connected?'Not connected'+queuedLabel:spin?(UP.summary().n?`${UP.summary().n} uploading${UP.summary().pct?' · '+UP.summary().pct+'%':''}`:'Syncing…'):bad?'Sync problem'+queuedLabel+' · click to retry':queued>0?`${queued} queued · waiting to sync`:last?'Synced '+agoS(last):'Not synced yet';
   $('#synctxt').textContent=txt;
   d.title=!SET.connected?'Open Settings to connect'+queuedLabel:(bad&&!spin?'⚠ '+(SY.err||'A folder failed to sync')+'\n':'')+(last?'Last sync '+new Date(last).toLocaleTimeString()+'. ':'')+(queued>0?'Queued snippets are kept on this computer until sync succeeds. ':'')+'Click to sync now.'}
 function pendingQueueCount(){
-  try{const queue=JSON.parse(localStorage.getItem('sh_q')||'[]');if(!Array.isArray(queue))throw new Error('Queue data is not a list');return queue.length}
+  try{const queue=JSON.parse(localStorage.getItem('sh_q')||'[]');if(!Array.isArray(queue))throw new Error('Queue data is not a list');return queue.length+UP.waiting()}
   catch(e){SY.err='Could not read the pending sync queue: '+e.message;return-1}}
 
 /* ---------- Hub data ---------- */
@@ -152,8 +229,8 @@ async function poll(){
 let idle=0;const bump=()=>{idle=0};['pointerdown','keydown','paste'].forEach(e=>addEventListener(e,bump,true));
 (function loop(){poll();idle++;setTimeout(loop,idle<15?4000:idle<60?10000:30000)})();
 document.addEventListener('visibilitychange',()=>{bump();poll()});addEventListener('focus',()=>{bump();poll()});
-async function flush(){const q=JSON.parse(localStorage.getItem('sh_q')||'[]');if(!Array.isArray(q))throw new Error('Pending sync queue is not a list');if(!q.length){paintSync();return}localStorage.removeItem('sh_q');paintSync();
-  for(let i=0;i<q.length;i++){try{const{j}=q[i].type==='rich'?await addItem(q[i]):{j:await api('add',q[i])};apply(j)}catch(e){localStorage.setItem('sh_q',JSON.stringify(q.slice(i)));paintSync();return}}toast('Synced saved items',true);paintSync()}
+async function flush(){UP.resumeWaiting();const q=JSON.parse(localStorage.getItem('sh_q')||'[]');if(!Array.isArray(q))throw new Error('Pending sync queue is not a list');if(!q.length){paintSync();return}localStorage.removeItem('sh_q');paintSync();
+  for(let i=0;i<q.length;i++){try{const before=new Set(S.items.map(x=>x.id));const{j}=q[i].type==='rich'?await addItem(q[i]):{j:await api('add',q[i])};keepUnfolded(j,before);apply(j)}catch(e){localStorage.setItem('sh_q',JSON.stringify(q.slice(i)));paintSync();return}}toast('Synced saved items',true);paintSync()}
 function queue(text,cat,extra={}){const q=JSON.parse(localStorage.getItem('sh_q')||'[]');q.push({text,cat,...extra});localStorage.setItem('sh_q',JSON.stringify(q));paintSync()}
 
 /* ---------- images / files: cached, max 3 downloads at once ---------- */
@@ -174,9 +251,9 @@ function makeThumb(f){return new Promise(res=>{const i=new Image();i.onload=()=>
 /* ---------- rendering ---------- */
 function render(){
   renderSide();renderHead();
-  $('#folders').hidden=S.view!=='folders';$('#hub').hidden=S.view!=='hub';$('#drive').hidden=S.view!=='drive';$('#trash').hidden=S.view!=='trash';$('#logs').hidden=S.view!=='logs';document.querySelector('.scroll').classList.toggle('logs-mode',S.view==='logs');
-  $('#toolbar').hidden=S.view!=='hub';$('#trash-toolbar').hidden=S.view!=='trash';$('#searchbox').hidden=S.view==='folders'||S.view==='logs';
-  if(S.view==='logs');else if(S.view==='folders')renderFolders();else if(S.view==='drive')renderDrive();else if(S.view==='trash')renderTrash();else renderHub();
+  $('#folders').hidden=S.view!=='folders';$('#hub').hidden=S.view!=='hub';$('#drive').hidden=S.view!=='drive';$('#trash').hidden=S.view!=='trash';$('#logs').hidden=S.view!=='logs';$('#activity').hidden=S.view!=='activity';document.querySelector('.scroll').classList.toggle('logs-mode',S.view==='logs');
+  $('#toolbar').hidden=S.view!=='hub';$('#trash-toolbar').hidden=S.view!=='trash';$('#searchbox').hidden=S.view==='folders'||S.view==='logs'||S.view==='activity';
+  if(S.view==='logs');else if(S.view==='activity')renderActivity();else if(S.view==='folders')renderFolders();else if(S.view==='drive')renderDrive();else if(S.view==='trash')renderTrash();else renderHub();
   if($('#viewer').open)paintVHead()}
 const hubItems=c=>HI().filter(i=>i.cat===c&&!i.pending);
 function renderHead(){
@@ -185,7 +262,7 @@ function renderHead(){
   $('#psub').textContent=hub?`Hub · ${n} item${n===1?'':'s'}`:S.view==='logs'?'Everything the app did, kept for the retention period you choose':S.view==='drive'?'Your Sync Hub folder on Google Drive':S.view==='trash'?`${S.trash.length} deleted item${S.trash.length===1?'':'s'} · kept for 30 days`:`${FS.length} folder${FS.length===1?'':'s'} mirrored to Drive`;
   $('#q').placeholder=S.view==='drive'?'Search this folder':hub?'Search or use hub:, type:, lang:, label:':S.view==='trash'?'Search trash or use hub:, type:, lang:, label:':'Search';
   $('#saved-searches').hidden=!hub;
-  $('#hacts').replaceChildren(...(hub?[el('button',{class:'iconbtn',title:'Rename hub','aria-label':'Rename hub',onclick:()=>startRename(S.cat)},icon('edit',18))]:[]))}
+  $('#hacts').replaceChildren(...(hub?[el('button',{class:'iconbtn',title:'Rename hub','aria-label':'Rename hub',onclick:()=>startRename(S.cat)},icon('edit',18)),el('button',{class:'iconbtn hub-more',title:'Hub options','aria-label':'Hub options',onclick:e=>showContextMenu(e,S.cat,hubMenuItems(S.cat))},icon('more',18))]:[]))}
 const SAVED_SEARCH_KEY='sh_saved_searches';
 function getSavedSearches(){
   try{
@@ -231,14 +308,16 @@ function paintQuickSwitcher(){
     const value=[it.comment,it.name,it.text,it.cat].filter(Boolean).join('\n').toLowerCase();
     return!q||value.includes(q)
   }).map(item=>({type:'item',item,name:item.comment||item.name||(item.text||'').trim().split('\n')[0]}));
-  QSW.entries=[...hubs,...items].slice(0,14);
+  const cmds=EXTRA_CMDS().filter(c=>q&&c.name.toLowerCase().includes(q)).map(c=>({type:'cmd',name:c.name,run:c.run}));
+  QSW.entries=[...hubs,...cmds,...items].slice(0,14);
   QSW.active=Math.min(QSW.active,Math.max(0,QSW.entries.length-1));
   $('#qsw-results').replaceChildren(...(QSW.entries.length?QSW.entries.map((entry,i)=>el('button',{
     class:'qsw-option'+(i===QSW.active?' on':''),role:'option','aria-selected':String(i===QSW.active),onclick:()=>openQuickEntry(entry)
-  },icon(entry.type==='hub'?'hub':entry.item.type==='file'?'file':entry.item.type==='image'?'image':'text',15),
-  el('span',{},entry.name||'Untitled'),el('span',{class:'qsw-kind'},entry.type==='hub'?'Hub':kindOf2(entry.item)))):[el('div',{class:'qsw-empty'},'No matching hubs or items')]))}
+  },icon(entry.type==='hub'?'hub':entry.type==='cmd'?'gear':entry.item.type==='file'?'file':entry.item.type==='image'?'image':'text',15),
+  el('span',{},entry.name||'Untitled'),el('span',{class:'qsw-kind'},entry.type==='hub'?'Hub':entry.type==='cmd'?'Command':kindOf2(entry.item)))):[el('div',{class:'qsw-empty'},'No matching hubs or items')]))}
 function openQuickEntry(entry){
   $('#quick-switcher').close();
+  if(entry.type==='cmd'){entry.run();return}
   if(entry.type==='hub'){openHub(entry.name);return}
   const it=S.items.find(item=>item.id===entry.item.id);
   if(!it)return;
@@ -255,26 +334,26 @@ $('#qsw-input').addEventListener('keydown',e=>{
     e.preventDefault();if(QSW.entries.length)QSW.active=(QSW.active+(e.key==='ArrowDown'?1:-1)+QSW.entries.length)%QSW.entries.length;paintQuickSwitcher()
   }else if(e.key==='Enter'&&QSW.entries[QSW.active]){e.preventDefault();openQuickEntry(QSW.entries[QSW.active])}
 });
+function toggleSide(){S.sideCollapsed=!S.sideCollapsed;localStorage.setItem('sh_side_collapsed',S.sideCollapsed?'1':'0');renderSide()}
 function renderSide(){
   if(S.renaming)return;          // don't wipe the box while a hub is being renamed
   $('#side').replaceChildren(
     el('div',{class:'logo'},el('span',{class:'mark'},el('img',{src:'assets/icon.png',alt:''})),el('span',{class:'brand'},'Sync Hub'),
-      el('button',{class:'side-toggle',type:'button',title:S.sideCollapsed?'Expand sidebar':'Collapse sidebar','aria-label':S.sideCollapsed?'Expand sidebar':'Collapse sidebar','aria-expanded':String(!S.sideCollapsed),onclick:()=>{
-        S.sideCollapsed=!S.sideCollapsed;localStorage.setItem('sh_side_collapsed',S.sideCollapsed?'1':'0');renderSide()}},icon('chev',15))),
+      el('button',{class:'side-toggle',type:'button',title:S.sideCollapsed?'Expand sidebar':'Collapse sidebar','aria-label':S.sideCollapsed?'Expand sidebar':'Collapse sidebar','aria-expanded':String(!S.sideCollapsed),onclick:toggleSide},icon('panel',17))),
     el('div',{class:'side-scroll'},
-      el('div',{class:'side-h'},'Hubs'),
+      el('div',{class:'side-h'},el('span',{},'Hubs'),el('span',{class:'side-n'},S.cats.length),el('button',{class:'side-plus',type:'button',title:'New hub','aria-label':'New hub',onclick:newHub},icon('plus',14))),
       el('div',{class:'hctls'},hctl('group',HG,'hgrp','Group hubs by'),hctl('sort',HS,'hsrt','Sort hubs by')),
       el('div',{class:'cats'},...hubGroups().flatMap(g=>[g.h?el('div',{class:'hgroup'},g.h,el('small',{},g.list.length)):null,...g.list.map(x=>hubBtn(x.c))]),
         el('div',{class:'cat add',tabindex:0,title:'New hub',onclick:newHub,onkeydown:e=>e.key==='Enter'&&newHub()},icon('plus',14),el('span',{},'New hub'))),
-      el('div',{class:'side-h',style:'margin-top:22px'},'Files'),
+      el('div',{class:'side-h'},el('span',{},'Library')),
       el('nav',{class:'nav'},viewBtn('drive','Drive','drive'),viewBtn('folders','Folders','fsync',FS.length),viewBtn('trash','Trash','trash',S.trash.length)),
-      el('div',{class:'side-h',style:'margin-top:22px'},'System'),
-      el('nav',{class:'nav'},viewBtn('logs','Activity log','page'))),
+      el('div',{class:'side-h'},el('span',{},'System')),
+      el('nav',{class:'nav'},viewBtn('activity','Sync activity','sync',ACT.filter(a=>a.status==='failed').length||''),viewBtn('logs','Activity log','page'))),
     el('div',{class:'side-foot'},
       el('button',{class:'conn settings-shortcut'+(SET.connected?'':' off'),onclick:()=>openCfg(),title:'Settings (Ctrl+,)'},
         el('span',{class:'pulse-dot'}),
         el('span',{class:'txt'},el('b',{},'Settings'),el('small',{},SET.connected?'Connected · Google Drive':'Not connected')),icon('gear',16))));
-  $('#side').classList.toggle('collapsed',S.sideCollapsed)}
+  $('#side').classList.toggle('collapsed',S.sideCollapsed&&!MOBILE.matches)}
 function viewBtn(v,l,ic,n){return el('button',{class:'navbtn'+(S.view===v?' on':''),title:l,onclick:()=>{if(v!=='hub')S.selected.clear();S.view=v;render();if(v==='drive')driveGo(D.id);if(v==='folders')desk.sync.list().then(x=>{FS=x;render()});if(v==='trash')loadTrash();if(v==='logs'){LOGS.follow=true;syncFollow();loadLogs()}}},icon(ic,18),el('span',{class:'nav-label'},l),n?el('span',{class:'n'},n):'')}
 function openHub(c){S.view='hub';S.cat=c;S.type='all';S.q='';S.selected.clear();$('#q').value='';localStorage.setItem('sh_hub',c);render()}
 /* ---- group / sort for the hub list ---- */
@@ -368,15 +447,15 @@ async function delHub(c){   // empty hubs vanish at once; a hub with items asks 
   if(n&&!await ask({title:`Delete “${c}”?`,msg:`This hub and its ${n} active item${n===1?'':'s'} will be removed. Items already in Trash will stay there and restore to Misplaced.`,ok:'Delete',input:false,danger:true}))return;
   const i=S.cats.indexOf(c),next=S.cats[i+1]||S.cats[i-1];
   mutate('delcat',{name:c,purge:true},()=>{S.items=S.items.filter(x=>x.cat!==c);S.cats=S.cats.filter(x=>x!==c);if(S.cat===c)openHub(next)})}
+const hubMenuItems=c=>[
+  {label:'Open hub',icon:'hub',run:()=>openHub(c)},
+  {label:'Rename',icon:'edit',run:()=>startRename(c)},
+  {label:'Change color',icon:'palette',run:r=>showHubPalette(c,r)},
+  ...(S.cats.length>1?['-',{label:'Delete hub',icon:'trash',danger:true,run:()=>delHub(c)}]:[])];
 function hubBtn(c){
   const on=S.view==='hub'&&S.cat===c;
-  return el('div',{class:'cat'+(on?' on':''),'data-hub':c,style:'--cc:'+catColor(c),tabindex:0,'aria-haspopup':'menu',title:S.sideCollapsed?c:'Double-click to rename',onclick:()=>openHub(c),ondblclick:()=>startRename(c),onkeydown:e=>e.key==='Enter'&&openHub(c),oncontextmenu:e=>showContextMenu(e,c,[
-    {label:'Open hub',icon:'hub',run:()=>openHub(c)},
-    {label:'Rename',icon:'edit',run:()=>startRename(c)},
-    {label:'Change color',icon:'palette',run:r=>showHubPalette(c,r)},
-    ...(S.cats.length>1?['-',{label:'Delete hub',icon:'trash',danger:true,run:()=>delHub(c)}]:[])
-  ])},
-    el('i',{class:'dot'}),el('span',{class:'hn'},c),el('small',{},hubItems(c).length),
+  return el('div',{class:'cat'+(on?' on':''),'data-hub':c,style:'--cc:'+catColor(c),tabindex:0,'aria-haspopup':'menu',title:S.sideCollapsed?c:'Double-click to rename',onclick:()=>openHub(c),ondblclick:()=>startRename(c),onkeydown:e=>e.key==='Enter'&&openHub(c),oncontextmenu:e=>showContextMenu(e,c,hubMenuItems(c))},
+    el('i',{class:'dot'}),el('span',{class:'av','aria-hidden':'true'},(c.trim()[0]||'?').toUpperCase()),el('span',{class:'hn'},c),el('small',{},hubItems(c).length),
     S.cats.length>1?el('button',{class:'cx',title:'Delete hub','aria-label':'Delete hub',onclick:e=>{e.stopPropagation();delHub(c)}},icon('x',13)):'')}
 
 const BUCKETS=['Pinned','Today','Yesterday','This week','This month','Earlier'];
@@ -420,7 +499,7 @@ function sorter(){
 const groupOf=it=>S.grp==='none'?'Items':it.pinned?'Pinned':S.grp==='type'?(isLinkItem(it)?'Links':it.type==='file'?'Files':it.type==='image'?'Images':'Text'):bucket(it);
 function parseHubSearch(query){
   const terms=[],filters={},tokens=/([a-z]+):"([^"]+)"|([a-z]+):(\S+)|"([^"]+)"|(\S+)/gi;
-  const supported=new Set(['hub','type','lang','label','is']);
+  const supported=new Set(['hub','type','lang','label','is','date','size']);
   let match;
   while((match=tokens.exec(query))){
     const key=(match[1]||match[3]||'').toLowerCase(),value=match[2]||match[4];
@@ -449,20 +528,26 @@ function matchesHubSearch(it,query){
       const aliases={javascript:'js',typescript:'js',ts:'js',py:'python',bash:'shell',sh:'shell',html:'markup',xml:'markup',yaml:'config',yml:'config'};
       return mode===value||ext===value||label.includes(value)||(aliases[value]||'')===mode
     }
+    if(key==='date'){const m=/^(\d+)([dhw]?)$/.exec(value),days=value==='today'?1:m?(+m[1])*(m[2]==='h'?1/24:m[2]==='w'?7:1):0;return days>0&&Date.now()-(it.ts||0)<=days*864e5}
+    if(key==='size'){const m=/^([<>])?(\d+(?:\.\d+)?)(kb|mb|gb)?$/.exec(value);if(!m)return true;const n=+m[2]*({kb:1e3,mb:1e6,gb:1e9}[m[3]]||1),sz=it.size||0;return m[1]==='<'?sz<n:sz>=n}
+    if(key==='is'&&(value==='image'||value==='file'))return it.type===value;
     return value==='pinned'&&!!it.pinned
   })) }
 function renderHub(){
-  const q=S.q.trim(),query=parseHubSearch(q),tm=(i,t)=>t==='all'||(t==='text'&&(i.type==='text'||i.type==='rich')&&!isLinkItem(i))||(t==='link'&&isLinkItem(i))||(t!=='text'&&t!=='link'&&i.type===t),scope=query.filters.hub?HI():HI().filter(i=>i.cat===S.cat),base=scope.filter(i=>matchesHubSearch(i,query));
+  const q=S.q.trim(),query=parseHubSearch(q),tm=(i,t)=>t==='all'||(t==='text'&&(i.type==='text'||i.type==='rich')&&!isLinkItem(i))||(t==='link'&&isLinkItem(i))||(t!=='text'&&t!=='link'&&i.type===t),scope=(query.filters.hub||S.allHubs)?HI():HI().filter(i=>i.cat===S.cat),base=scope.filter(i=>matchesHubSearch(i,query));
   const cnt=t=>base.filter(i=>tm(i,t)).length;
   $('#chips').replaceChildren(...[['all','All','hub'],['text','Text','text'],['link','Links','link'],['image','Images','image'],['file','Files','file']].map(([k,l,ic])=>el('button',{class:S.type===k?'on':'',onclick:()=>{S.type=k;S.selected.clear();render()}},icon(ic,14),l,el('small',{},cnt(k)))));
   const list=base.filter(i=>tm(i,S.type)).sort(sorter());
   $('#select-visible').onclick=()=>{if(list.length&&list.every(it=>S.selected.has(it.id)))list.forEach(it=>S.selected.delete(it.id));else list.forEach(it=>S.selected.add(it.id));render()};
   $('#select-visible').hidden=!list.length;
   $('#select-visible').textContent=list.length&&list.every(it=>S.selected.has(it.id))?'Clear selection':'Select visible';
+  $('#trash-fold-all').onclick=()=>tFoldAll(true);$('#trash-unfold-all').onclick=()=>tFoldAll(false);$('#fold-all').onclick=()=>foldAll(true);$('#unfold-all').onclick=()=>foldAll(false);
+  $('#fold-all').hidden=$('#unfold-all').hidden=!list.length;
+  S.vis=list.map(i=>i.id);
   paintBulkBar(list.filter(it=>S.selected.has(it.id)));
   const els=[],seen=new Set(),catSig=S.cat,groups={};
   for(const it of list){
-    const sig=JSON.stringify(it)+catSig+S.selected.has(it.id);let c=CE.get(it.id);
+    const sig=JSON.stringify(it)+catSig+S.selected.has(it.id)+isFolded(it.id);let c=CE.get(it.id);
     if(!c||c.sig!==sig){c={sig,el:card(it)};CE.set(it.id,c)}
     seen.add(it.id);const g=groupOf(it);(groups[g]||(groups[g]=[])).push(c.el)}
   for(const k of [...CE.keys()])if(!seen.has(k))CE.delete(k);
@@ -488,12 +573,12 @@ function paintBulkBar(selected){
       el('button',{class:'bulkbar-clear',onclick:()=>{S.selected.clear();render()}},'Clear selection')),
     el('label',{class:'bulkbar-move'},el('span',{},'Move to'),move),
     el('div',{class:'bulkbar-actions'},
+      el('button',{onclick:()=>bulkCopy(ids)},icon('copy',14),'Copy text'),
+      attachments.length?el('button',{onclick:()=>bulkDownload(ids)},icon('dl',14),`Download (${attachments.length})`):'',
       attachments.length?el('button',{class:'bulkbar-drive',title:'Move selected attachments into a Drive folder',onclick:()=>openDriveMovePicker(attachments)},icon('folder',14),`Move files (${attachments.length})`):'',
       el('button',{onclick:()=>mutate('bulkupdate',{ids,patch:{pinned:!allPinned}},()=>{selected.forEach(it=>{it.pinned=!allPinned});render()})},icon('pin',14),allPinned?'Unpin':'Pin'),
       el('button',{class:'del',onclick:async()=>{
-      if(!await ask({title:`Move ${ids.length} item${ids.length===1?'':'s'} to Trash?`,msg:'Items can be restored for 30 days.',ok:'Move to Trash',input:false,danger:true}))return;
-      const ok=await mutate('bulkdel',{ids},()=>{S.items=S.items.filter(it=>!ids.includes(it.id));S.selected.clear()});
-      if(ok)toast(`Moved ${ids.length} item${ids.length===1?'':'s'} to Trash`,true)
+      bulkSoftDel(ids)
       }},icon('trash',14),'Move to Trash'))
   )
 }
@@ -540,41 +625,51 @@ function renderTrash(){
   else if(S.trashGroup==='hub')groups.sort((a,b)=>a[0].localeCompare(b[0],undefined,{numeric:true}));
   const cards=groups.flatMap(([group,groupItems])=>[
     ...(S.trashGroup==='none'?[]:[el('h3',{class:'trash-group'},group,el('small',{},groupItems.length))]),
-    ...groupItems.map(trashCard)
+    el('div',{class:'grid'},...groupItems.map(trashCard))
   ]);
+  $('#trash-fold-all').hidden=$('#trash-unfold-all').hidden=!items.length;
   $('#trash').replaceChildren(...(cards.length?cards:[el('div',{class:'empty'},
     el('div',{class:'big'},icon('trash',26)),
     el('b',{},S.trash.length?(S.q||S.trashType!=='all'?'No matching items':'No items in this filter'):'Trash is empty'),
     el('p',{},S.trash.length?'Try changing the search or filters.':'Deleted items stay here for 30 days and can be restored.'))]))
 }
+/* Trash fold state: same model as the hub (global default + per-item overrides), stored separately. */
+const TFOLD=(()=>{try{const o=JSON.parse(localStorage.getItem('sh_trash_fold')||'{}');return{def:!!o.def,ov:o.ov&&typeof o.ov==='object'?o.ov:{}}}catch(e){return{def:false,ov:{}}}})();
+const saveTFold=()=>{try{localStorage.setItem('sh_trash_fold',JSON.stringify(TFOLD))}catch(e){}};
+const isTFolded=id=>Object.prototype.hasOwnProperty.call(TFOLD.ov,id)?!!TFOLD.ov[id]:TFOLD.def;
+const setTFold=(id,v)=>{if(v===TFOLD.def)delete TFOLD.ov[id];else TFOLD.ov[id]=v;saveTFold()};
+const tFoldAll=v=>{TFOLD.def=v;TFOLD.ov={};saveTFold();render()};
 function trashCard(it){
-  const title=trashTitle(it);
+  const title=trashTitle(it),folded=isTFolded(it.id);
   const days=Math.max(0,Math.ceil(((it.deletedAt||Date.now())+30*864e5-Date.now())/864e5));
-  let preview;
-  if(it.type==='image'){
-    preview=el('img',{class:'trash-image',alt:it.name||'Deleted image'});
-    loadUrl(it,true).then(url=>preview.src=url).catch(()=>{preview.alt='Image preview unavailable'})
-  }else if(it.type==='rich')preview=richNode(it.html||'', 'trash-rich');
-  else if(it.type==='text')preview=isSnippet(it.text||'')?snippetView(it.text,snippetMode(it),'card'):el('pre',{class:'wrapped'},...highlight(it.text||''));
-  else preview=el('div',{class:'file'},el('div',{class:'ftag'},ext(it.name)),el('div',{},el('b',{},it.name||'File'),el('span',{},fmtSize(it.size||0))));
-  const actions=[
-    el('button',{onclick:()=>openViewer(it,false,true)},icon(it.type==='file'?'expand':'eye',14),it.type==='file'?'View file':'View'),
-    it.type==='file'||it.type==='image'?el('button',{onclick:()=>download(it)},icon('dl',14),'Download'):'',
-    el('button',{class:'pri',onclick:()=>restoreTrashItem(it)},icon('up',14),'Restore')
-  ];
-  return el('article',{class:'item trash-item'},
-    el('div',{class:'chead'},
-      el('label',{class:'trash-select',title:'Select '+title,onclick:e=>e.stopPropagation()},
-        el('input',{type:'checkbox',checked:S.trashSelected.has(it.id),'aria-label':'Select '+title,onchange:e=>{
-          if(e.target.checked)S.trashSelected.add(it.id);else S.trashSelected.delete(it.id);render()
-        }})),
-      el('span',{class:'tbadge t-'+(it.type==='rich'?'text':it.type)},icon(TI[it.type],14)),
-      el('span',{class:'tlabel',title},title),
-      el('span',{class:'trash-deleted-at'},ago(it.deletedAt||it.ts)),
-      el('span',{class:'sp'})),
-    el('div',{class:'trash-meta'},el('span',{},it.cat||'General'),el('span',{},`${days} day${days===1?'':'s'} left`)),
-    el('div',{class:'trash-preview'},preview),
-    el('div',{class:'trash-actions'},...actions))
+  const linkItem=isLinkItem(it);
+  let preview=null;
+  if(!folded){
+    if(it.type==='image'){
+      preview=el('img',{class:'trash-image',alt:it.name||'Deleted image'});
+      loadUrl(it,true).then(url=>preview.src=url).catch(()=>{preview.alt='Image preview unavailable'})
+    }else if(it.type==='rich')preview=richNode(it.html||'', 'trash-rich');
+    else if(it.type==='text')preview=isSnippet(it.text||'')?snippetView(it.text,snippetMode(it),'card'):el('pre',{class:'wrapped'},...highlight(it.text||''));
+    else preview=el('div',{class:'file'},el('div',{class:'ftag'},ext(it.name)),el('div',{},el('b',{},it.name||'File'),el('span',{},fmtSize(it.size||0))));
+  }
+  const toggleFold=()=>{setTFold(it.id,!folded);render()};
+  const check=el('input',{type:'checkbox','aria-label':'Select '+title,checked:S.trashSelected.has(it.id),onchange:e=>{
+    if(e.target.checked)S.trashSelected.add(it.id);else S.trashSelected.delete(it.id);render()}});
+  const head=el('div',{class:'chead',onclick:e=>{if(folded&&!e.target.closest('button,a,label,input,select'))toggleFold()}},
+    el('button',{class:'fold-btn',type:'button',title:folded?'Unfold':'Fold','aria-label':folded?'Unfold':'Fold','aria-expanded':String(!folded),onclick:e=>{e.stopPropagation();toggleFold()}},icon('chev',14)),
+    el('label',{class:'item-select',title:'Select item',onclick:e=>e.stopPropagation(),onmousedown:e=>e.stopPropagation()},check),
+    el('span',{class:'tbadge t-'+(linkItem?'link':it.type==='rich'?'text':it.type)},icon(linkItem?'link':TI[it.type],14)),
+    el('span',{class:'tlabel',title},title),
+    el('span',{class:'ago',title:'Deleted '+new Date(it.deletedAt||it.ts).toLocaleString()},ago(it.deletedAt||it.ts)),
+    el('span',{class:'trash-chip',title:'Hub it was deleted from'},it.cat||'General'),
+    el('span',{class:'trash-chip'+(days<=3?' warn':''),title:'Deleted permanently after 30 days'},`${days}d left`),
+    folded?el('span',{class:'peekline'},foldLine(it)):el('span',{class:'sp'}));
+  const bar=el('div',{class:'bar'},
+    ib(it.type==='file'?'expand':'eye',it.type==='file'?'View file':'View',()=>openViewer(it,false,true)),
+    it.type==='file'||it.type==='image'?ib('dl','Download',()=>download(it)):'',
+    el('i',{class:'act-sep','aria-hidden':'true'}),
+    ib('up','Restore',()=>restoreTrashItem(it),'acc'));
+  return el('div',{class:'item trash-item'+(folded?' folded':'')+(S.trashSelected.has(it.id)?' selected':'')},head,folded?'':el('div',{class:'body '+it.type},preview),bar)
 }
 function trashTitle(it){return it.comment||it.name||it.title||(it.text||'').trim().split('\n')[0]||'Untitled item'}
 async function restoreTrashItem(it){
@@ -658,27 +753,66 @@ const kindOf2=it=>it.type==='file'?ext(it.name)+' file':it.type==='image'?'Image
 function catPill(it){
   const sel=el('select',{'aria-label':'Hub',title:'Move to another hub',onchange:e=>{const v=e.target.value;mutate('update',{id:it.id,patch:{cat:v}},()=>{it.cat=v})}},...S.cats.map(c=>el('option',{value:c,selected:c===it.cat},c)));
   return el('label',{class:'catpill',style:'--cc:'+catColor(it.cat||''),title:'Hub'},el('i',{class:'dot'}),sel)}
+function cardContent(it,variant){
+  const txt=it.type==='text',multi=txt&&isSnippet(it.text);
+  if(txt)return multi?snippetView(it.text,it.lang,variant||'card'):el('pre',{class:'wrapped'},...highlight(it.text));
+  if(it.type==='rich')return richNode(it.html,'cardrich');
+  if(it.type==='image'){const im=el('img',{alt:it.name});lazyImg(im,()=>loadUrl(it,true).then(u=>im.src=u).catch(()=>{im.alt='Could not load image'}));return im}
+  return el('div',{class:'file'},el('div',{class:'ftag'},ext(it.name)),el('div',{},el('b',{},it.name),el('span',{},fmtSize(it.size||0))))}
+/* One-line summary shown on a folded card */
+function foldLine(it){
+  if(it.type==='file')return it.name+' · '+fmtSize(it.size||0);
+  if(it.type==='image')return it.name||'Image';
+  const raw=String(it.type==='rich'?(it.text||it.html||'').replace(/<[^>]+>/g,' '):it.text||''),lines=raw.split('\n').filter(l=>l.trim());
+  const first=(lines[0]||'').replace(/\s+/g,' ').trim().slice(0,240);
+  return first+(lines.length>1?'  ⏎ '+lines.length+' lines':'')}
+/* ---- peek: hover a folded card to see everything without unfolding ---- */
+let peekEl=null,peekTimer=0,peekFor=null;
+function hidePeek(now){
+  clearTimeout(peekTimer);
+  const go=()=>{if(peekEl){peekEl.remove();peekEl=null;peekFor=null}};
+  if(now)go();else peekTimer=setTimeout(go,140)}
+function showPeek(it,anchor){
+  clearTimeout(peekTimer);
+  if(peekFor===it.id&&peekEl)return;
+  peekTimer=setTimeout(()=>{
+    if(peekEl)peekEl.remove();
+    peekFor=it.id;
+    const pop=el('div',{class:'peek',role:'tooltip',onmouseenter:()=>clearTimeout(peekTimer),onmouseleave:()=>hidePeek()},
+      el('div',{class:'peek-h'},el('b',{},it.comment||kindOf2(it)),el('span',{},new Date(it.ts).toLocaleString())),
+      el('div',{class:'peek-b'},cardContent(it,'card peek-view')));
+    document.body.appendChild(pop);peekEl=pop;
+    const r=anchor.getBoundingClientRect(),vw=innerWidth,vh=innerHeight,w=Math.min(620,vw-24);
+    pop.style.width=w+'px';
+    const h=pop.offsetHeight,below=vh-r.bottom-10,above=r.top-10,top=below>=Math.min(h,260)||below>=above?r.bottom+6:Math.max(8,r.top-h-6);
+    pop.style.top=Math.max(8,Math.min(top,vh-Math.min(h,vh-16)-8))+'px';
+    pop.style.left=Math.max(12,Math.min(r.left+28,vw-w-12))+'px';
+    pop.style.maxHeight=Math.max(160,(top>r.top?below:above))+'px';
+  },260)}
+document.addEventListener('scroll',()=>hidePeek(true),true);
 function card(it){
   let body,ct;
   const txt=it.type==='text',multi=txt&&isSnippet(it.text);   // logs, tables, code: keep columns, scroll sideways like Notion
-  if(txt)body=multi?snippetView(it.text,it.lang,'card'):el('pre',{class:'wrapped'},...highlight(it.text));
-  else if(it.type==='rich')body=richNode(it.html,'cardrich');
-  else if(it.type==='image'){const im=el('img',{alt:it.name});loadUrl(it,true).then(u=>im.src=u).catch(()=>{im.alt='Could not load image'});body=im}
-  else body=el('div',{class:'file'},el('div',{class:'ftag'},ext(it.name)),el('div',{},el('b',{},it.name),el('span',{},fmtSize(it.size||0))));
+  const folded=isFolded(it.id)&&!it.pending;
+  if(!folded)body=cardContent(it);
   // single click copies (after a short wait, so a double click can open the editor instead)
-  const box=el('div',{class:'body '+it.type,onclick:e=>{if(it.pending||e.target.closest('a,textarea,button')||getSelection().toString())return;clearTimeout(ct);ct=setTimeout(()=>{it.type==='file'?download(it):copyItem(it,root)},230)}},body);
+  const box=folded?null:el('div',{class:'body '+it.type,onclick:e=>{if(it.pending||e.target.closest('a,textarea,button')||getSelection().toString())return;clearTimeout(ct);ct=setTimeout(()=>{it.type==='file'?download(it):copyItem(it,root)},230)}},body);
   const editable=txt||it.type==='rich';
   const previewable=it.type==='rich'||txt&&!!textDocumentKind(it.text);
   const linkItem=isLinkItem(it);
-  const check=el('input',{type:'checkbox','aria-label':'Select '+(it.comment||it.name||kindOf2(it)),checked:S.selected.has(it.id),disabled:!!it.pending,onchange:e=>{
-    e.target.checked?S.selected.add(it.id):S.selected.delete(it.id);render()
+  const check=el('input',{type:'checkbox','aria-label':'Select '+(it.comment||it.name||kindOf2(it)),checked:S.selected.has(it.id),disabled:!!it.pending,onclick:e=>{
+    const id=it.id;
+    if(e.shiftKey&&S.anchor&&S.vis){const a=S.vis.indexOf(S.anchor),b=S.vis.indexOf(id);if(a>-1&&b>-1){const[lo,hi]=a<b?[a,b]:[b,a];S.vis.slice(lo,hi+1).forEach(x=>S.selected.add(x));S.anchor=id;render();return}}
+    S.anchor=id;e.target.checked?S.selected.add(id):S.selected.delete(id);render()
   }});
-  const head=el('div',{class:'chead'},
+  const toggleFold=()=>{hidePeek(true);setFold(it.id,!folded);render()};
+  const head=el('div',{class:'chead',onclick:e=>{if(folded&&!e.target.closest('button,a,label,input,select'))toggleFold()}},
+    it.pending?'':el('button',{class:'fold-btn',type:'button',title:folded?'Unfold':'Fold','aria-label':folded?'Unfold':'Fold','aria-expanded':String(!folded),onclick:e=>{e.stopPropagation();toggleFold()}},icon('chev',14)),
     el('label',{class:'item-select',title:'Select item',onclick:e=>e.stopPropagation(),onmousedown:e=>e.stopPropagation()},check),
     el('span',{class:'tbadge t-'+(linkItem?'link':it.type==='rich'?'text':it.type)},icon(linkItem?'link':TI[it.type],14)),
     el('span',{class:'tlabel'},it.comment||kindOf2(it)),
-    el('span',{class:'ago','data-ts':it.ts,title:new Date(it.ts).toLocaleString()},it.pending?'saving…':ago(it.ts)),
-    el('span',{class:'sp'}),
+    el('span',{class:'ago','data-ts':it.ts,title:new Date(it.ts).toLocaleString()},it.pending?(it.pct!=null?it.pct+'%':'saving…'):ago(it.ts)),
+    folded?el('span',{class:'peekline'},foldLine(it)):el('span',{class:'sp'}),
     '');
   const bar=el('div',{class:'bar'},
     it.type!=='file'?ib('copy','Copy',()=>copyItem(it,root),'acc'):'',
@@ -689,8 +823,27 @@ function card(it){
     el('i',{class:'act-sep','aria-hidden':'true'}),
     ib('pin',it.pinned?'Unpin':'Pin',()=>mutate('update',{id:it.id,patch:{pinned:!it.pinned}},()=>{it.pinned=!it.pinned}),it.pinned?'on':''),
     el('i',{class:'act-sep','aria-hidden':'true'}),
-    ib('x','Delete',()=>softDel(it),'del'));
-  const root=el('div',{class:'item'+(multi||(editable&&(it.text||'').length>140)?' wide':'')+(it.pinned?' pinned':'')+(it.pending?' pending':''),'aria-haspopup':'menu'},head,box,it.pending?'':bar);
+    ib('trash','Move to Trash',()=>softDel(it),'del'));
+  const root=el('div',{class:'item'+(folded?' folded':'')+(multi||(editable&&(it.text||'').length>140)?' wide':'')+(it.pinned?' pinned':'')+(it.pending?' pending':''),'aria-haspopup':'menu'},head,box||'',it.pending?'':bar,it.pending&&it.pct!=null?el('div',{class:'ring',style:'--p:'+it.pct,role:'progressbar','aria-label':'Uploading','aria-valuemin':'0','aria-valuemax':'100','aria-valuenow':String(it.pct)},it.pct+'%'):'');
+  if(folded){
+    const nameEl=root.querySelector('.tlabel');   // peek only while the pointer is on the snippet's name
+    if(nameEl){nameEl.classList.add('peekable');
+      nameEl.addEventListener('mouseenter',()=>{if(peekOn()&&canHover())showPeek(it,root)});
+      nameEl.addEventListener('mouseleave',()=>hidePeek())}
+    root.addEventListener('focusin',e=>{if(peekOn()&&e.target.matches('.fold-btn'))showPeek(it,root)});
+    root.addEventListener('focusout',()=>hidePeek())}
+  /* Drag by the card header onto a hub in the sidebar to move it (drags every selected item if this one is selected). */
+  if(!it.pending){
+    head.addEventListener('mousedown',e=>{if(e.button===0&&!e.target.closest('button,input,label,a,select'))root.draggable=true});
+    root.addEventListener('mouseup',()=>{root.draggable=false});
+    root.addEventListener('dragstart',e=>{
+      if(!root.draggable)return;
+      const ids=S.selected.has(it.id)?[...S.selected]:[it.id];
+      e.dataTransfer.setData(HUB_DRAG_MIME,JSON.stringify(ids));e.dataTransfer.effectAllowed='move';
+      const n=ids.length,ghost=el('div',{class:'hub-drag-ghost'},icon(TI[it.type]||'text',14),n>1?`${n} items`:(it.comment||kindOf2(it)));
+      document.body.append(ghost);e.dataTransfer.setDragImage(ghost,14,14);setTimeout(()=>ghost.remove(),0);
+      hidePeek(true);root.classList.add('dragging');document.body.classList.add('hub-dnd')});
+    root.addEventListener('dragend',()=>{root.draggable=false;root.classList.remove('dragging');document.body.classList.remove('hub-dnd');document.querySelectorAll('#side .cat.drop-target').forEach(x=>x.classList.remove('drop-target'))})}
   root.addEventListener('contextmenu',e=>{
     if(it.pending)return;
     const actions=it.type==='file'
@@ -973,7 +1126,8 @@ function triggerDownload(blob,name){
   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000)
 }
 async function download(it){
-  try{const r=await api('file',{fid:it.fid});triggerDownload(b64blob(r.b64,r.mime),it.name)}catch(e){toast(e.message)}}
+  try{if(it.size>BIG_UPLOAD){triggerDownload(await fetchBig(it.fid,it.size,it.name,it.mime),it.name);return}
+    const r=await api('file',{fid:it.fid});triggerDownload(b64blob(r.b64,r.mime),it.name)}catch(e){toast(e.message)}}
 function richPlainText(html){const d=document.createElement('div');d.innerHTML=html;return d.innerText||d.textContent||''}
 function codeClipboardText(html,text=''){
   if(!html)return null;
@@ -1004,15 +1158,19 @@ async function saveText(t){
   const cat=catNow(),tmp={id:'tmp'+Math.random(),type:'text',text:t,cat,ts:Date.now(),pending:true};
   if(comment)tmp.comment=comment;
   S.items.unshift(tmp);render();
-  S.busy++;try{const j=await api('add',{text:t,cat,comment});S.items=S.items.filter(i=>i!==tmp);apply(j);toast('Saved to Hub',true)}
+  S.busy++;try{const before=new Set(S.items.map(i=>i.id));const j=await api('add',{text:t,cat,comment});S.items=S.items.filter(i=>i!==tmp);keepUnfolded(j,before);apply(j);toast('Saved to Hub',true)}
   catch(e){S.items=S.items.filter(i=>i!==tmp);render();queue(t,cat,{comment});toast('Offline. Kept safe and will sync when back.')}finally{S.busy--}}
+/* New snippets you add always start unfolded, even after "Fold all"; folding one yourself still sticks. */
+function keepUnfolded(j,before){(j&&Array.isArray(j.items)?j.items:[]).forEach(x=>{if(!before.has(x.id))setFold(x.id,false)})}
 /* add works on the updated backend in one call; an older deployed Code.gs only stores text, so the extra fields go in a follow-up update */
 async function addItem(f){
   const id=f.id||(crypto.randomUUID?crypto.randomUUID():String(Math.random()).slice(2));
   let j=await api('add',{...f,id});
   const stored=j.items.find(x=>x.id===id);
+  setFold(id,false);
   if(stored&&(f.type!=='rich'||stored.type==='rich'&&stored.html===f.html))return{j,id};
   const rid=j.items[0].id,{text,cat,id:_i,...patch}=f;
+  setFold(rid,false);
   return{j:await api('update',{id:stored?id:rid,patch}),id:stored?id:rid}}
 async function saveRich(html,text){
   const clean=cleanHtml(html);
@@ -1030,12 +1188,10 @@ async function uploadFiles(files){
   if(S.view==='drive')return driveUpload(files);
   const cat=catNow();
   for(const f of files){
-    if(f.size>25e6){toast(f.name+' is over 25 MB');continue}
     const name=f.name&&f.name!=='image.png'?f.name:`pasted-${stamp()}.${(f.type.split('/')[1]||'bin').split('+')[0]}`;
     const tmp={id:'tmp'+Math.random(),type:f.type.startsWith('image/')?'image':'file',name,size:f.size,cat,ts:Date.now(),pending:true,local:URL.createObjectURL(f)};
-    S.items.unshift(tmp);render();S.busy++;
-    try{const b64=await readB64(f);const thumb=tmp.type==='image'?await makeThumb(f):null;const j=await api('upload',{name,mime:f.type,b64,cat,thumb});S.items=S.items.filter(i=>i!==tmp);apply(j);toast('Saved to Hub',true)}
-    catch(e){S.items=S.items.filter(i=>i!==tmp);render();toast('Upload failed: '+e.message)}finally{S.busy--}}}
+    S.items.unshift(tmp);render();
+    UP.add({file:f,name,kind:'hub',cat,tmpId:tmp.id})}}
 async function pasteClipboard(){
   const c=await desk.clipRead();
   const code=codeClipboardText(c.html,c.text);
@@ -1063,7 +1219,8 @@ const originalComposer=$('#txt'),composerEditor=hlEditor('',{
 });
 composerEditor.ta.id='txt';
 composerEditor.ta.setAttribute('aria-label','Text to save');
-composerEditor.ta.placeholder=originalComposer.placeholder;
+const desktopPlaceholder=originalComposer.placeholder,setPlaceholder=()=>{composerEditor.ta.placeholder=MOBILE.matches?'Type or paste a snippet…':desktopPlaceholder};
+setPlaceholder();MOBILE.addEventListener('change',()=>{setPlaceholder();renderSide();resizeComposer()});
 originalComposer.replaceWith(composerEditor.root);
 window.addEventListener('resize',resizeComposer);
 $('#grp').value=S.grp;$('#srt').value=S.srt;
@@ -1107,8 +1264,22 @@ let dc=0;
 const fromOutside=e=>e.dataTransfer&&[...e.dataTransfer.types].includes('Files');
 addEventListener('dragenter',e=>{if(!fromOutside(e))return;e.preventDefault();dc++;document.body.classList.add('dragging')});
 addEventListener('dragleave',e=>{if(!fromOutside(e))return;if(--dc<=0){dc=0;document.body.classList.remove('dragging')}});
+const HUB_DRAG_MIME='application/x-synchub-items';
+/* Sidebar hubs accept dragged snippets. */
+(()=>{const side=document.getElementById('side');if(!side)return;
+  const hubOf=e=>{const r=e.target.closest&&e.target.closest('.cat[data-hub]');return r&&[...e.dataTransfer.types].includes(HUB_DRAG_MIME)?r:null};
+  side.addEventListener('dragover',e=>{const r=hubOf(e);if(!r)return;e.preventDefault();e.dataTransfer.dropEffect=r.dataset.hub===S.cat?'none':'move';
+    side.querySelectorAll('.cat.drop-target').forEach(x=>x!==r&&x.classList.remove('drop-target'));if(r.dataset.hub!==S.cat)r.classList.add('drop-target')});
+  side.addEventListener('dragleave',e=>{const r=e.target.closest&&e.target.closest('.cat[data-hub]');if(r&&!r.contains(e.relatedTarget))r.classList.remove('drop-target')});
+  side.addEventListener('drop',e=>{const r=hubOf(e);if(!r)return;e.preventDefault();e.stopPropagation();r.classList.remove('drop-target');document.body.classList.remove('hub-dnd');
+    let ids=[];try{ids=JSON.parse(e.dataTransfer.getData(HUB_DRAG_MIME))}catch(x){return}
+    const cat=r.dataset.hub,items=S.items.filter(x=>ids.includes(x.id)&&x.cat!==cat&&!x.pending);if(!items.length)return;
+    const done=()=>{items.forEach(x=>{x.cat=cat;S.selected.delete(x.id)})};
+    const req=items.length===1?mutate('update',{id:items[0].id,patch:{cat}},done):mutate('bulkupdate',{ids:items.map(x=>x.id),patch:{cat}},done);
+    req.then(ok=>ok&&toast(`Moved ${items.length===1?'1 item':items.length+' items'} to ${cat}`,true))})})();
 addEventListener('dragover',e=>e.preventDefault());
-addEventListener('drop',e=>{e.preventDefault();dc=0;document.body.classList.remove('dragging');if(e.dataTransfer.files.length)uploadFiles([...e.dataTransfer.files])});
+addEventListener('drop',e=>{e.preventDefault();dc=0;document.body.classList.remove('dragging');if([...e.dataTransfer.types].includes(HUB_DRAG_MIME))return;   /* moving a card between hubs never uploads anything */
+  if(e.dataTransfer.files.length)dropEntries(e.dataTransfer)});
 
 /* ---------- Popup viewer / editor (double-click a card) ---------- */
 const VM={id:null,editing:false,readOnly:false,contentMode:'preview',ed:null,ta:null,paint:null,down:null};
@@ -1290,7 +1461,7 @@ function openFilePreview(file){
       el('button',{class:'vib preview-edit',title:'Edit','aria-label':'Edit',hidden:true,onclick:()=>setPreviewEditing(true)},icon('edit',18)),
       el('button',{class:'vib preview-save go',title:'Save to Drive','aria-label':'Save to Drive',hidden:true,onclick:saveDrivePreview},icon('check',18)),
       el('button',{class:'vib preview-cancel',title:'Cancel editing','aria-label':'Cancel editing',hidden:true,onclick:()=>setPreviewEditing(false)},icon('x',18)),
-      el('button',{class:'vib',title:'Download','aria-label':'Download',onclick:()=>download({fid:file.id,name:file.name})},icon('dl',18)),
+      el('button',{class:'vib',title:'Download','aria-label':'Download',onclick:()=>download({fid:file.id,name:file.name,mime:file.mime,size:file.size})},icon('dl',18)),
       el('i',{class:'vsep'}),
       el('button',{class:'vib',title:'Close preview','aria-label':'Close preview',onclick:()=>previewDialog.close()},icon('x',18))));
   const body=el('div',{class:'preview-body'},previewEmpty('Loading preview…'));
@@ -1299,6 +1470,7 @@ function openFilePreview(file){
   if(!previewDialog.open)previewDialog.showModal();
   (async()=>{
     try{
+      if(file.size>BIG_PREVIEW){body.replaceChildren(largePreviewState(file,body));return}
       const result=await desk.preview(file.id);
       if(token!==previewToken)return;
       if(result.error)throw new Error(result.error);
@@ -1690,7 +1862,7 @@ async function readHubZip(file){
     cursor=endName+extraLength+commentLength;
     if(directory){if(uncompressed!==0)throw new Error('Invalid ZIP directory data.');continue}
     if(files.has(name))throw new Error('ZIP contains duplicate file paths.');
-    if(uncompressed>25*1024*1024)throw new Error(`ZIP entry ${name} exceeds the 25 MB per-file limit.`);
+    
     total+=uncompressed;if(total>HUB_ARCHIVE_LIMIT)throw new Error('ZIP expands beyond the 100 MB import limit.');
     if(zipRead32(view,localOffset)!==0x04034b50)throw new Error('Invalid ZIP local file header.');
     const localFlags=zipRead16(view,localOffset+6),localMethod=zipRead16(view,localOffset+8);
@@ -1752,7 +1924,9 @@ async function importHubArchive(file){
       delete item.attachment;delete item.thumbnail;delete item.fid;delete item.tid;delete item.deletedAt;delete item.pending;
       if(item.type==='file'||item.type==='image'){
         const attachment=files.get(source.attachment),thumb=source.thumbnail?files.get(source.thumbnail):null;
-        await api('upload',{id,type:item.type,name:item.name,mime:item.mime,b64:archiveBase64(attachment),thumb:thumb?archiveBase64(thumb):'',cat:item.cat,comment:item.comment,lang:item.lang,pinned:item.pinned,ts:item.ts})
+        const meta={id,type:item.type,name:item.name,mime:item.mime,thumb:thumb?archiveBase64(thumb):'',cat:item.cat,comment:item.comment,lang:item.lang,pinned:item.pinned,ts:item.ts};
+        if(attachment.length>BIG_UPLOAD){const fid=await UP.stream(new File([attachment],item.name||'file',{type:item.mime||''}),item.name||'file','');await api('upload',{...meta,fid})}
+        else await api('upload',{...meta,b64:archiveBase64(attachment)})
       }else{
         if(item.type==='rich')item.html=cleanHtml(item.html||'');
         await addItem(item)
@@ -1768,7 +1942,7 @@ async function importHubArchive(file){
 async function collectDriveFolder(folder,path,entries){
   const data=await api('dlist',{id:folder.id,cur:folder.id});
   for(const file of data.files||[]){
-    const result=await api('file',{fid:file.id});
+    const result=file.size>BIG_UPLOAD?await fileForZip(file):await api('file',{fid:file.id});
     if(typeof result.b64!=='string')throw new Error(`Could not download ${file.name}.`);
     entries.push({name:path+'/'+zipSegment(file.name),bytes:zipBytes(result.b64)})
   }
@@ -1787,6 +1961,7 @@ async function downloadDriveSelection(){
   let fileCount=0,folderCount=0;
   try{
     for(const file of files){
+      if(file.size>BIG_UPLOAD){triggerDownload(await fetchBig(file.id,file.size,file.name,file.mime),file.name);fileCount++;continue}
       const result=await api('file',{fid:file.id});
       if(typeof result.b64!=='string')throw new Error(`Could not download ${file.name}.`);
       triggerDownload(b64blob(result.b64,result.mime),file.name);fileCount++
@@ -1804,19 +1979,10 @@ async function downloadDriveSelection(){
   finally{D.downloading=false;S.busy--;renderDrive()}
 }
 async function driveUpload(files){
-  for(const f of files){
-    if(f.size>25e6){toast(f.name+' is over 25 MB');continue}
-    const name=f.name||`pasted-${stamp()}.${f.type.split('/')[1]||'bin'}`;
-    const ok=await driveMut('dupload',{name,mime:f.type,b64:await readB64(f)},d=>d.files.push({id:'tmp'+Math.random(),name,mime:f.type||'',size:f.size,updated:Date.now(),pending:true}));
-    if(ok)toast('Uploaded '+name,true)}}
+  for(const f of files)UP.add({file:f,name:f.name||`pasted-${stamp()}.${f.type.split('/')[1]||'bin'}`,kind:'drive',parent:D.id||''})}
 async function uploadInto(files,toId,toName){   // files dropped straight onto a folder row
-  S.busy++;let n=0;
-  try{for(const f of files){
-    if(f.size>25e6){toast(f.name+' is over 25 MB');continue}
-    const d=await api('dupload',{cur:toId,name:f.name||`pasted-${stamp()}`,mime:f.type,b64:await readB64(f)});D.cache[d.id]=d;n++}
-    if(n)toast(`Uploaded ${n} file${n===1?'':'s'} to ${toName}`,true)}
-  catch(e){toast(e.message)}finally{S.busy--}
-  driveGo(D.id)}
+  for(const f of files)UP.add({file:f,name:f.name||`pasted-${stamp()}`,kind:'folder',parent:toId});
+  toast(`Uploading ${files.length} file${files.length===1?'':'s'} to ${toName}`,true)}
 async function moveInto(id,toId,toName){
   delete D.cache[toId];
   const ok=await driveMut('dmove',{id,to:toId},d=>{d.folders=d.folders.filter(x=>x.id!==id);d.files=d.files.filter(x=>x.id!==id)});
@@ -1924,7 +2090,7 @@ function drow(f,dir){
   if(dir&&!f.pending)dropOn(r,f.id,f.name);return r}
 
 /* ---------- Folders view ---------- */
-desk.onSync(l=>{FS=l;paintSync();renderSide();renderHead();if(S.view==='folders')renderFolders()});
+desk.onSync(l=>{FS=l;paintSync();renderSide();renderHead();if(S.view==='folders')renderFolders();if(S.view==='activity')renderActivity()});
 desk.onGoto(()=>{S.view='folders';desk.sync.list().then(l=>{FS=l;render()})});
 desk.onSyncError(m=>toast(m));
 const syncText=f=>f.paused?'Paused':f.status==='syncing'?'Syncing… '+(f.progress||''):f.status==='error'?'⚠ '+f.msg:(f.msg||(f.lastSync?'Up to date · '+ago(f.lastSync):'Waiting to sync'));
@@ -1953,7 +2119,7 @@ function renderFolders(){
     rows.length?el('div',{class:'fgrid'},rows):el('div',{class:'empty'},el('div',{class:'big'},icon('fsync',26)),el('b',{},'No synced folders yet'),el('p',{},'Click Add folder, or right-click any folder in Explorer and choose “Sync this folder with Sync Hub”.')))}
 
 /* ---------- Activity log (page view) ---------- */
-const LOGS={entries:[],mode:'all',level:'all',source:'all',range:'all',limit:1000,search:'',expanded:new Set(),truncated:false,loading:false,follow:true};
+const LOGS={entries:[],mode:'all',level:'all',hideCat:new Set(),hideSrc:new Set(),sources:[],sel:new Set(),anchor:null,range:'all',limit:1000,search:'',expanded:new Set(),truncated:false,loading:false,follow:true};
 const logTime=new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit',fractionalSecondDigits:3,hour12:true});
 function visibleLogs(){
   const now=Date.now(),ranges={all:0,'15m':15*60e3,'1h':60*60e3,'24h':24*60*60e3,'7d':7*864e5,'30d':30*864e5},cutoff=ranges[LOGS.range]?now-ranges[LOGS.range]:0;
@@ -1968,14 +2134,24 @@ function visibleLogs(){
   return LOGS.entries.filter(entry=>{
     const level=entry.level==='WARNING'?'WARN':entry.level;
     if(LOGS.level!=='all'&&level!==LOGS.level)return false;
-    if(LOGS.source!=='all'&&entry.source!==LOGS.source)return false;
-    if(LOGS.mode==='request'&&entry.kind!=='request')return false;
+    if(LOGS.hideSrc.has(entry.source||'app')||LOGS.hideCat.has(logCat(entry)))return false;
+    const cat=logCat(entry);
+    if(LOGS.mode==='all'&&cat==='ping'&&level==='INFO')return false;
     if(LOGS.mode==='problem'&&level!=='WARN'&&level!=='ERROR')return false;
-    if(LOGS.mode==='run'&&entry.kind!=='run')return false;
+    if(!['all','problem'].includes(LOGS.mode)&&cat!==LOGS.mode)return false;
     if(cutoff&&Date.parse(entry.time)<cutoff)return false;
     if(match){const value=`${entry.time} ${level} ${entry.source} ${entry.message}`;if(match instanceof RegExp?!match.test(value):!match(value))return false}
     return true
   }).slice(-LOGS.limit)}
+/* Category of an entry. Older log files used kind run/request/log; map them onto the new categories. */
+const LOG_BG=/^POST (ping|list|dlist|trashlist|synclist|upstatus|thumb|filerange|dpaths|file|upchunk|syncput|syncdel|logs)\b/;
+const LOG_CAT_LABEL={audit:'Audit',sync:'Sync',ping:'Ping',system:'System'};
+function logCat(entry){
+  const k=entry.kind;
+  if(k==='audit'||k==='sync'||k==='ping'||k==='system')return k;
+  if(k==='run')return /sync/i.test(entry.message)?(/sync started|0 operation\(s\) · 0 error/i.test(entry.message)?'ping':'sync'):'system';
+  if(k==='request')return LOG_BG.test(entry.message)?'ping':'audit';
+  return 'system'}
 /* "POST /sync/plan 200 · 99 ms" -> method badge, path, coloured status, duration */
 function logMessage(text){
   const m=/^(GET|POST|PUT|PATCH|DELETE)\s+(\S+)\s+(\d{3})(?:\s*·\s*(\d+)\s*ms)?(.*)$/.exec(text);
@@ -1994,10 +2170,7 @@ function renderLogs(){
   const days=SET.log_retention_days;
   $('#logs-count').textContent=`${visible.length} shown of ${LOGS.entries.length} loaded${LOGS.truncated?' (older entries omitted)':''} · ${days?`Kept ${days} days`:'Kept indefinitely'}`;
   const sources=[...new Set(LOGS.entries.map(entry=>entry.source).filter(Boolean))].sort();
-  const sourceSelect=$('#logs-source'),oldSource=LOGS.source;
-  sourceSelect.replaceChildren(el('option',{value:'all'},'All sources'),...sources.map(source=>el('option',{value:source},source)));
-  if(oldSource!=='all'&&sources.includes(oldSource))sourceSelect.value=oldSource;
-  else{LOGS.source='all';sourceSelect.value='all'}
+  LOGS.sources=sources;paintLogPick();
   if(regexError){list.replaceChildren(el('div',{class:'logs-empty'},`Invalid regular expression: ${regexError}`));return}
   const rows=[];
   const copyEntry=async entry=>{
@@ -2009,17 +2182,31 @@ function renderLogs(){
     const date=new Date(entry.time),expanded=LOGS.expanded.has(entry.id),flat=entry.message.replace(/\s+/g,' ');
     const preview=flat.length>400?flat.slice(0,400)+'…':flat;
     const toggle=()=>{expanded?LOGS.expanded.delete(entry.id):LOGS.expanded.add(entry.id);LOGS.follow=false;syncFollow();renderLogs()};
-    const row=el('article',{class:'logs-row'+(expanded?' expanded':''),onclick:e=>{if(!e.target.closest('button'))toggle()}},
+    const cat=logCat(entry);
+    const picked=LOGS.sel.has(entry.id);
+    const pick=e=>{
+      if(e.shiftKey&&LOGS.anchor){const ids=visible.map(x=>x.id),a=ids.indexOf(LOGS.anchor),b=ids.indexOf(entry.id);
+        if(a>-1&&b>-1){const[lo,hi]=a<b?[a,b]:[b,a];if(!(e.ctrlKey||e.metaKey))LOGS.sel.clear();ids.slice(lo,hi+1).forEach(id=>LOGS.sel.add(id));getSelection().removeAllRanges();LOGS.follow=false;syncFollow();renderLogs();return}}
+      picked?LOGS.sel.delete(entry.id):LOGS.sel.add(entry.id);LOGS.anchor=entry.id;LOGS.follow=false;syncFollow();renderLogs()};
+    const row=el('article',{class:'logs-row cat-'+cat+(expanded?' expanded':'')+(picked?' selected':''),'aria-selected':String(picked),onclick:e=>{
+      if(e.target.closest('button'))return;
+      if(e.ctrlKey||e.metaKey||e.shiftKey){e.preventDefault();pick(e);return}
+      if(getSelection().toString())return;
+      if(LOGS.sel.size){LOGS.sel.clear();LOGS.anchor=entry.id}
+      toggle()}},
       el('span',{class:'logs-number'},el('button',{class:'logs-expand',type:'button',title:expanded?'Fold entry':'Expand entry','aria-expanded':String(expanded),onclick:toggle},icon('chev',12)),String(index+1).padStart(3,'0')),
       el('time',{title:date.toLocaleString()},logTime.format(date)),
       el('span',{class:'logs-level '+entry.level.toLowerCase()},entry.level),
-      el('span',{class:'logs-source'},`[${entry.source}]`),
-      el('span',{class:'logs-message',title:entry.message},logMessage(preview)));
+      el('span',{class:'logs-cat '+cat,title:'Source: '+entry.source},LOG_CAT_LABEL[cat]),
+      el('span',{class:'logs-message',title:entry.message},logMessage(preview)),
+      el('button',{class:'logs-row-copy',type:'button',title:picked&&LOGS.sel.size>1?`Copy ${LOGS.sel.size} selected lines`:'Copy line','aria-label':'Copy log line',onclick:e=>{e.stopPropagation();
+        picked&&LOGS.sel.size>1?copySelectedLogs():copyEntry(entry).then(()=>{const b=e.currentTarget||e.target.closest('button');if(b){b.classList.add('done');setTimeout(()=>b.classList.remove('done'),1100)}})}},icon('copy',13)));
     rows.push(row);
     if(expanded)rows.push(el('div',{class:'logs-detail'},
       el('button',{class:'logs-copy-entry',type:'button',onclick:()=>copyEntry(entry)},'Copy entry'),
       el('pre',{},entry.message)))
   });
+  const visIds=new Set(visible.map(x=>x.id));[...LOGS.sel].forEach(id=>{if(!visIds.has(id))LOGS.sel.delete(id)});paintLogSel();
   list.replaceChildren(...(rows.length?rows:[el('div',{class:'logs-empty'},'No log entries match these filters.')]));
   list.scrollTop=LOGS.follow?list.scrollHeight:keepTop}
 function syncFollow(){const b=$('#logs-follow');b.classList.toggle('on',LOGS.follow);b.setAttribute('aria-pressed',String(LOGS.follow))}
@@ -2049,13 +2236,54 @@ document.querySelectorAll('[data-log-level]').forEach(button=>button.onclick=()=
   LOGS.level=button.dataset.logLevel;document.querySelectorAll('[data-log-level]').forEach(item=>item.classList.toggle('on',item===button));renderLogs()});
 document.querySelectorAll('[data-log-mode]').forEach(button=>button.onclick=()=>{
   LOGS.mode=button.dataset.logMode;document.querySelectorAll('[data-log-mode]').forEach(item=>item.classList.toggle('on',item===button));renderLogs()});
-$('#logs-source').onchange=e=>{LOGS.source=e.target.value;renderLogs()};
+/* Checklist filter: tick the categories and sources to show. Hidden ones are remembered, so new sources show by default. */
+const LOGPICK_KEY='sh_logs_pick';
+(()=>{let v={};try{v=JSON.parse(localStorage.getItem(LOGPICK_KEY)||'{}')}catch(e){}
+  LOGS.hideCat=new Set(Array.isArray(v.cat)?v.cat:[]);LOGS.hideSrc=new Set(Array.isArray(v.src)?v.src:[])})();
+const saveLogPick=()=>{try{localStorage.setItem(LOGPICK_KEY,JSON.stringify({cat:[...LOGS.hideCat],src:[...LOGS.hideSrc]}))}catch(e){}};
+function paintLogPick(){
+  const cats=Object.keys(LOG_CAT_LABEL),srcs=LOGS.sources||[];
+  const hc=cats.filter(c=>LOGS.hideCat.has(c)).length,hs=srcs.filter(x=>LOGS.hideSrc.has(x)).length;
+  $('#logs-pick-label').textContent=!hc&&!hs?'Showing all':`${cats.length-hc}/${cats.length} categories · ${srcs.length-hs}/${srcs.length} sources`;
+  $('#logs-pick').classList.toggle('on',!!(hc||hs));
+  const pop=$('#logs-pick-pop');if(pop.hidden)return;
+  const counts={cat:{},src:{}};for(const e of LOGS.entries){const c=logCat(e),x=e.source||'app';counts.cat[c]=(counts.cat[c]||0)+1;counts.src[x]=(counts.src[x]||0)+1}
+  const change=()=>{saveLogPick();renderLogs()};
+  const section=(title,items,hidden,label,cnt)=>el('section',{class:'logs-pick-sec'},
+    el('div',{class:'logs-pick-head'},el('h4',{},title),el('span',{class:'sp'}),
+      el('button',{type:'button',onclick:()=>{items.forEach(i=>hidden.delete(i));change()}},'All'),
+      el('button',{type:'button',onclick:()=>{items.forEach(i=>hidden.add(i));change()}},'None')),
+    ...(items.length?items.map(i=>el('div',{class:'logs-pick-row'},
+      el('label',{},el('input',{type:'checkbox',checked:!hidden.has(i),onchange:e=>{e.target.checked?hidden.delete(i):hidden.add(i);change()}}),
+        el('span',{class:'logs-pick-name'},label(i)),el('small',{},String(cnt[i]||0))),
+      el('button',{type:'button',class:'logs-pick-only',title:'Show only this',onclick:()=>{items.forEach(x=>x===i?hidden.delete(x):hidden.add(x));change()}},'Only'))):[el('div',{class:'logs-pick-empty'},'Nothing logged yet')]));
+  pop.replaceChildren(
+    section('Categories',cats,LOGS.hideCat,c=>LOG_CAT_LABEL[c],counts.cat),
+    section('Sources',srcs,LOGS.hideSrc,x=>x,counts.src),
+    el('div',{class:'logs-pick-foot'},el('button',{type:'button',onclick:()=>{LOGS.hideCat.clear();LOGS.hideSrc.clear();change()}},'Reset to show everything')))}
+function setLogPick(open){const pop=$('#logs-pick-pop');pop.hidden=!open;$('#logs-pick').setAttribute('aria-expanded',String(open));paintLogPick()}
+$('#logs-pick').onclick=e=>{e.stopPropagation();setLogPick($('#logs-pick-pop').hidden)};
+document.addEventListener('mousedown',e=>{if(!$('#logs-pick-pop').hidden&&!e.target.closest('.logs-pick-wrap'))setLogPick(false)});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#logs-pick-pop').hidden)setLogPick(false)});
 $('#logs-range').onchange=e=>{LOGS.range=e.target.value;renderLogs()};
 $('#logs-limit').onchange=e=>{LOGS.limit=Number(e.target.value);renderLogs()};
 $('#logs-search').oninput=e=>{LOGS.search=e.target.value;renderLogs()};
 $('#logs-follow').onclick=()=>{LOGS.follow=!LOGS.follow;syncFollow();if(LOGS.follow)loadLogs()};
 $('#logs-fold').onclick=()=>{LOGS.expanded.clear();renderLogs()};
 $('#logs-unfold').onclick=()=>{LOGS.expanded=new Set(visibleLogs().map(entry=>entry.id));LOGS.follow=false;syncFollow();renderLogs()};
+/* Multi-line selection: Ctrl/Cmd+click toggles a line, Shift+click selects a range, Ctrl+C copies, Esc clears. */
+const selectedLogs=()=>LOGS.entries.filter(x=>LOGS.sel.has(x.id));
+async function copySelectedLogs(){const list=selectedLogs();if(!list.length)return;
+  try{await desk.clipWrite({text:formatLogs(list,'log')});toast(`${list.length} log line${list.length===1?'':'s'} copied`,true)}catch(e){toast('Could not copy logs: '+e.message)}}
+function paintLogSel(){const bar=$('#logs-selbar');if(!bar)return;const n=LOGS.sel.size;bar.hidden=!n;
+  if(n)bar.replaceChildren(el('b',{},`${n} line${n===1?'':'s'} selected`),
+    el('button',{type:'button',class:'pri',onclick:copySelectedLogs},icon('copy',13),'Copy'),
+    el('button',{type:'button',onclick:()=>{LOGS.sel=new Set(visibleLogs().map(x=>x.id));renderLogs()}},'Select all'),
+    el('button',{type:'button',onclick:()=>{LOGS.sel.clear();renderLogs()}},'Clear'))}
+document.addEventListener('keydown',e=>{
+  if(S.view!=='logs'||e.target.closest&&e.target.closest('input,textarea,select,dialog'))return;
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='c'&&LOGS.sel.size&&!getSelection().toString()){e.preventDefault();copySelectedLogs()}
+  else if(e.key==='Escape'&&LOGS.sel.size&&$('#logs-menu').hidden&&$('#logs-pick-pop').hidden){LOGS.sel.clear();renderLogs()}});
 const copyVisibleLogs=async()=>{setLogsMenu(false);try{await desk.clipWrite({text:formatVisibleLogs('log')});toast('Visible logs copied',true)}catch(e){toast('Could not copy logs: '+e.message)}};
 $('#logs-copy').onclick=copyVisibleLogs;$('#logs-copy2').onclick=copyVisibleLogs;
 document.querySelectorAll('[data-log-export]').forEach(button=>button.onclick=()=>{
@@ -2098,22 +2326,23 @@ function setPasswordVisible(visible){
 $('#pw-toggle').onclick=()=>setPasswordVisible($('#pw').type==='password');
 async function openCfg(){
   SET=await desk.getSettings();$('#url').value=SET.url;$('#pw').value='';setPasswordVisible(false);$('#pw').placeholder=SET.connected?'Saved. Leave blank to keep it':'';
-  $('#o_enter_save').checked=SET.enter_to_save;$('#o_compact').checked=localStorage.getItem(COMPACT_KEY)==='1';updateComposerSubmitHint();
+  $('#o_enter_save').checked=SET.enter_to_save;$('#o_compact').checked=localStorage.getItem(COMPACT_KEY)==='1';$('#o_peek').checked=peekOn();updateComposerSubmitHint();
   $('#o_ctx').checked=SET.context_menu;$('#o_login').checked=SET.launch_at_startup;$('#o_min').checked=SET.start_minimized;$('#o_mtray').checked=SET.minimize_to_tray;$('#o_ctray').checked=SET.close_to_tray;$('#log_retention').value=String(SET.log_retention_days);
   $('#startup-folder').disabled=!SET.startup_shortcut_supported;
-  $('#startup-status').textContent=!SET.startup_shortcut_supported?'Available in the packaged Windows app':SET.startup_shortcut_exists?'Shortcut found in Startup folder':'No shortcut found in Startup folder';
+  $('#startup-status').textContent=!SET.startup_shortcut_supported?'Only available on Windows':SET.startup_error?SET.startup_error:SET.startup_shortcut_exists?'Shortcut is in the Startup folder'+(SET.startup_dev?' (dev build: launches electron with this app folder)':''):SET.launch_at_startup?'Shortcut missing: press Save to recreate it':'Off: turn on "Launch at startup" and Save';
   $('#sdstatus').className='sd-status'+(SET.connected?'':' off');$('#sdstatus-t').textContent=SET.connected?'Connected to Google Drive':'Not connected. Paste your web app URL and passcode.';sdTab('conn');dlg.showModal()}
 async function reload(){S.authFail=false;S.ver=null;D.cache={};D.data=null;render();paintSync();if(!SET.connected)return;if(S.view==='drive')driveGo(null);else mutate('list')}
 $('#dx').onclick=()=>dlg.close();
 $('#sdnav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(b)sdTab(b.dataset.tab)});
 function sdTab(t){document.querySelectorAll('#sdnav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));document.querySelectorAll('.sd-pane').forEach(p=>p.classList.toggle('on',p.dataset.pane===t))}
 $('#startup-folder').onclick=async()=>{try{const r=await desk.openStartupFolder();$('#startup-status').textContent=r.exists?'Shortcut found in Startup folder':'No shortcut found in Startup folder'}catch(e){toast(e.message)}};
-$('#ds').onclick=async()=>{try{SET=await desk.saveSettings({url:$('#url').value.trim(),pw:$('#pw').value,context_menu:$('#o_ctx').checked,launch_at_startup:$('#o_login').checked,start_minimized:$('#o_min').checked,minimize_to_tray:$('#o_mtray').checked,close_to_tray:$('#o_ctray').checked,enter_to_save:$('#o_enter_save').checked,log_retention_days:Number($('#log_retention').value)});localStorage.setItem(COMPACT_KEY,$('#o_compact').checked?'1':'0');document.body.classList.toggle('compact',$('#o_compact').checked);updateComposerSubmitHint();dlg.close();reload()}catch(e){toast('Could not save settings: '+e.message)}};
+$('#ds').onclick=async()=>{try{SET=await desk.saveSettings({url:$('#url').value.trim(),pw:$('#pw').value,context_menu:$('#o_ctx').checked,launch_at_startup:$('#o_login').checked,start_minimized:$('#o_min').checked,minimize_to_tray:$('#o_mtray').checked,close_to_tray:$('#o_ctray').checked,enter_to_save:$('#o_enter_save').checked,log_retention_days:Number($('#log_retention').value)});if(SET.startup_error)toast(SET.startup_error);localStorage.setItem(COMPACT_KEY,$('#o_compact').checked?'1':'0');try{localStorage.setItem(PEEK_KEY,$('#o_peek').checked?'1':'0')}catch(e){}hidePeek(true);document.body.classList.toggle('compact',$('#o_compact').checked);updateComposerSubmitHint();dlg.close();reload()}catch(e){toast('Could not save settings: '+e.message)}};
 $('#dforget').onclick=async()=>{if(!await ask({title:'Forget credentials?',msg:'The saved URL and passcode are removed from this computer.',ok:'Forget',input:false,danger:true}))return;SET=await desk.saveSettings({forget:true});S.items=[];D.data=null;D.cache={};dlg.close();reload()};
 desk.onOpenSettings(openCfg);
 desk.onAction(a=>{if(a==='paste')pasteClipboard();else if(a==='copy-latest')copyNewest()});
 addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key===','){e.preventDefault();openCfg();return}
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='b'&&!MOBILE.matches){e.preventDefault();toggleSide();return}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();openQuickSwitcher();return}
   if(e.key==='Escape')$('#lb')?.remove();
   if(['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)||document.activeElement.isContentEditable||e.ctrlKey||e.metaKey||e.altKey||document.querySelector('dialog[open]'))return;
@@ -2121,7 +2350,7 @@ addEventListener('keydown',e=>{
   if(e.key==='Backspace'&&S.view==='drive'){e.preventDefault();driveUp()}
   if((e.key==='n'||e.key==='N')&&S.view==='hub'){e.preventDefault();$('#txt').focus()}
   if((e.key==='c'||e.key==='C')&&S.view==='hub'&&!getSelection().toString()){e.preventDefault();copyNewest()}});
-setInterval(paintSync,5000);
+setInterval(paintSync,5000);setInterval(()=>{if(S.view==='activity'&&!document.hidden)renderActivity()},15000);
 setInterval(()=>document.querySelectorAll('.ago[data-ts]').forEach(n=>{n.textContent=ago(+n.dataset.ts)}),30000);
 
 render();paintSync();

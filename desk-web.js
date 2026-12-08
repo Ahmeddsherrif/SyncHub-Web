@@ -12,7 +12,7 @@
     keep();
   };
   keep();
-  const view = () => { const c = load(); return { connected: !!c.url, url: c.url || '', launch_at_startup: false, start_minimized: false, minimize_to_tray: false, close_to_tray: false, enter_to_save: c.enter_to_save === true, startup_shortcut_supported: false, startup_shortcut_exists: false, context_menu: false, log_retention_days: c.log_retention_days === undefined ? 30 : c.log_retention_days }; };
+  const view = () => { const c = load(); return { connected: !!c.url, url: c.url || '', launch_at_startup: false, start_minimized: false, minimize_to_tray: false, close_to_tray: false, enter_to_save: c.enter_to_save !== false, startup_shortcut_supported: false, startup_shortcut_exists: false, context_menu: false, log_retention_days: c.log_retention_days === undefined ? 30 : c.log_retention_days }; };
   const logs = () => { try { return JSON.parse(localStorage.getItem(LOGKEY)) || []; } catch (e) { return []; } };
   const log = (message, level, kind) => {
     const l = logs(); l.push({ time: new Date().toISOString(), level: level || 'ERROR', source: 'web', kind: kind || 'request', message: String(message) });

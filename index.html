@@ -23,17 +23,28 @@
   </header>
   <div class="toolbar" id="toolbar">
     <div class="seg" id="chips"></div>
+    <div class="tools tg" id="tg-filter" role="group" aria-label="Quick filters"><span class="tg-label">Filter</span></div>
     <span class="sp"></span>
+    <div class="tools tg" id="tg-view" role="group" aria-label="View options"><span class="tg-label">View</span>
+      <button id="fold-all" class="select-visible tool" type="button" title="Fold all snippets to one row" aria-label="Fold all"><span data-ic="fold" data-size="15"></span></button>
+      <button id="unfold-all" class="select-visible tool" type="button" title="Unfold all snippets" aria-label="Unfold all"><span data-ic="unfold" data-size="15"></span></button>
+    </div>
     <label class="sel" title="Group by"><span data-ic="group" data-size="15"></span><select id="grp" aria-label="Group by"><option value="date">Group: Date</option><option value="type">Group: Type</option><option value="none">No grouping</option></select></label>
     <label class="sel" title="Sort by"><span data-ic="sort" data-size="15"></span><select id="srt" aria-label="Sort by"><option value="new">Sort: Newest first</option><option value="old">Sort: Oldest first</option><option value="az">Sort: A to Z</option><option value="za">Sort: Z to A</option></select></label>
-    <button id="select-visible" class="select-visible" type="button">Select visible</button>
-    <button id="hub-export" class="select-visible" type="button">Export ZIP</button>
-    <button id="hub-import" class="select-visible" type="button">Import ZIP</button>
+    <div class="tools tg" id="tg-data" role="group" aria-label="Selection and data"><span class="tg-label">Data</span>
+      <button id="select-visible" class="select-visible tool" type="button">Select visible</button>
+      <button id="hub-export" class="select-visible tool" type="button" title="Export this hub as a ZIP" aria-label="Export ZIP"><span data-ic="dl" data-size="15"></span></button>
+      <button id="hub-import" class="select-visible tool" type="button" title="Import items from a ZIP" aria-label="Import ZIP"><span data-ic="upload" data-size="15"></span></button>
+    </div>
     <input id="hub-archive-file" type="file" accept=".zip,application/zip" hidden>
   </div>
   <div class="toolbar trash-toolbar" id="trash-toolbar" hidden>
     <div class="seg" id="trash-chips" role="group" aria-label="Filter trash by type"></div>
     <span class="sp"></span>
+    <div class="tools tg" role="group" aria-label="View options"><span class="tg-label">View</span>
+      <button id="trash-fold-all" class="select-visible tool" type="button" title="Fold all items to one row" aria-label="Fold all"><span data-ic="fold" data-size="15"></span><span>Fold all</span></button>
+      <button id="trash-unfold-all" class="select-visible tool" type="button" title="Unfold all items" aria-label="Unfold all"><span data-ic="unfold" data-size="15"></span><span>Unfold all</span></button>
+    </div>
     <label class="sel" title="Group trash by"><span data-ic="group" data-size="15"></span><select id="trash-group" aria-label="Group trash by">
       <option value="date">Group: Deleted date</option><option value="hub">Group: Hub</option><option value="type">Group: Type</option><option value="none">No grouping</option>
     </select></label>
@@ -47,6 +58,7 @@
     <div id="folders" hidden></div>
     <div id="drive" hidden></div>
     <div id="trash" hidden></div>
+    <div id="activity" class="activity-page" hidden></div>
     <div id="logs" class="logs-page" hidden>
       <div class="logs-card-shell" id="logs-shell">
         <div class="logs-bar">
@@ -57,9 +69,10 @@
             <button type="button" data-log-level="WARN"><i class="d warn"></i>Warnings</button>
             <button type="button" data-log-level="ERROR"><i class="d error"></i>Errors</button>
           </div>
-          <label class="logs-source-label"><span data-ic="group" data-size="15"></span>
-            <select id="logs-source" aria-label="Filter by source"><option value="all">All sources</option></select>
-          </label>
+          <div class="logs-pick-wrap">
+            <button id="logs-pick" class="logs-source-label logs-pick" type="button" aria-haspopup="true" aria-expanded="false" title="Choose which categories and sources to show"><span data-ic="group" data-size="15"></span><b id="logs-pick-label">Showing all</b><span class="logs-pick-chev" aria-hidden="true"></span></button>
+            <div id="logs-pick-pop" class="logs-pick-pop" hidden role="dialog" aria-label="Filter log view"></div>
+          </div>
           <input id="logs-search" type="search" placeholder="Filter text or /regex/" aria-label="Filter log text">
           <label class="logs-lines-label">Show
             <select id="logs-limit" aria-label="Number of log lines">
@@ -74,17 +87,19 @@
           <button id="logs-more" class="logs-icon" type="button" title="More" aria-label="More log options" aria-haspopup="true" aria-expanded="false"><span data-ic="more" data-size="17"></span></button>
         </div>
         <div class="logs-table">
-          <div class="logs-columns"><span>#</span><span>Time</span><span>Level</span><span>Source</span><span>Message</span></div>
+          <div class="logs-columns"><span>#</span><span>Time</span><span>Level</span><span>Category</span><span>Message</span></div>
           <div id="logs-entries" class="logs-entries" role="log" aria-live="off"></div>
         </div>
-        <div class="logs-foot"><span id="logs-count"></span><span class="sp"></span><button id="logs-wizard" type="button" class="logs-wizard"><span data-ic="wand" data-size="15"></span>Logging settings</button></div>
+        <div class="logs-foot"><span id="logs-count"></span><div id="logs-selbar" class="logs-selbar" hidden></div><span class="sp"></span><button id="logs-wizard" type="button" class="logs-wizard"><span data-ic="wand" data-size="15"></span>Logging settings</button></div>
         <div id="logs-menu" class="logs-menu" hidden>
           <section class="logs-sec"><h3><span data-ic="tune" data-size="14"></span>View</h3>
             <div class="logs-view-tabs" role="group" aria-label="Log view">
-              <button type="button" class="on" data-log-mode="all">Everything</button>
-              <button type="button" data-log-mode="request">Requests</button>
-              <button type="button" data-log-mode="problem">Problems</button>
-              <button type="button" data-log-mode="run">Runs</button>
+              <button type="button" class="on" data-log-mode="all" title="Everything except routine background pings">Everything</button>
+              <button type="button" data-log-mode="audit" title="What you did: saves, edits, deletes, settings, folder changes">Audit</button>
+              <button type="button" data-log-mode="sync" title="Folder sync runs that changed files">Sync</button>
+              <button type="button" data-log-mode="problem" title="Warnings and errors">Problems</button>
+              <button type="button" data-log-mode="ping" title="Background pings, refreshes and up-to-date checks">Pings</button>
+              <button type="button" data-log-mode="system" title="App start-up and internal messages">System</button>
             </div>
             <label class="logs-range-label">Time range
               <select id="logs-range" aria-label="Log time range">
@@ -119,10 +134,11 @@
           <button id="up"><span data-ic="upload"></span>Upload</button>
           <span class="sp"></span>
           <span id="composer-language" class="composer-language" aria-live="polite"></span>
-          <label class="composer-enter-toggle" title="Use Enter to save snippets">
-            <input id="composer-enter-save" type="checkbox" aria-label="Enter to save snippets">
-            <span>Enter</span>
-            <span id="composer-enter-hint" class="hint">Ctrl+Enter</span>
+          <label class="composer-enter-toggle" title="Press Enter to send. Shift+Enter adds a new line.">
+            <input id="composer-enter-save" type="checkbox" aria-label="Enter to send">
+            <i class="mini-sw" aria-hidden="true"></i>
+            <span>Enter to send</span>
+            <span id="composer-enter-hint" class="hint">Shift+Enter for newline</span>
           </label>
           <button class="pri" id="save">Save</button>
         </div>
@@ -132,7 +148,7 @@
     </div>
   </div>
 </main>
-<div class="drop"><div><span data-ic="upload" data-size="34"></span>Drop to upload</div></div>
+<div class="drop"><div><span data-ic="upload" data-size="34"></span><span id="drop-label">Drop to upload</span></div></div>
 <div class="toast" id="toast"></div>
 
 <dialog id="ask">
@@ -177,7 +193,7 @@
 <dialog id="viewer"></dialog>
 <dialog id="preview"></dialog>
 <dialog id="quick-switcher" aria-label="Quick switcher">
-  <div class="qsw-head"><input id="qsw-input" type="search" placeholder="Search hubs and items" aria-label="Search hubs and items"><kbd>Esc</kbd></div>
+  <div class="qsw-head"><input id="qsw-input" type="search" placeholder="Search hubs, items and commands" aria-label="Search hubs, items and commands"><kbd>Esc</kbd></div>
   <div id="qsw-results" class="qsw-results" role="listbox" aria-label="Hubs and items"></div>
   <div class="qsw-foot"><span>Open item or hub</span><span><kbd>↑</kbd><kbd>↓</kbd><kbd>Enter</kbd></span></div>
 </dialog>
@@ -249,7 +265,8 @@
         <div class="sd-h"><h3>Shortcuts</h3><p>Handy keys while the window is focused.</p></div>
         <div class="sd-group">Hub</div>
         <div class="sd-card">
-          <label class="sw"><span><b>Press Enter to save snippets</b><small>Use Shift+Enter to add a new line in the composer</small></span><input type="checkbox" id="o_enter_save"><i></i></label>
+          <label class="sw"><span><b>Press Enter to send snippets</b><small>Use Shift+Enter to add a new line in the composer</small></span><input type="checkbox" id="o_enter_save"><i></i></label>
+          <label class="sw"><span><b>Peek on hover</b><small>Hover a folded snippet to see all of it without unfolding</small></span><input type="checkbox" id="o_peek"><i></i></label>
           <label class="sw"><span><b>Compact cards</b><small>Reduce spacing to show more items at once</small></span><input type="checkbox" id="o_compact"><i></i></label>
         </div>
         <div class="sd-card keys">
@@ -261,6 +278,7 @@
         </div>
         <div class="sd-group">Everywhere</div>
         <div class="sd-card keys">
+          <div class="sd-row"><b>Collapse or expand sidebar</b><span><kbd>Ctrl</kbd><kbd>B</kbd></span></div>
           <div class="sd-row"><b>Search</b><span><kbd>/</kbd></span></div>
           <div class="sd-row"><b>Quick switcher</b><span><kbd>Ctrl</kbd><kbd>K</kbd></span></div>
           <div class="sd-row"><b>Open settings</b><span><kbd>Ctrl</kbd><kbd>,</kbd></span></div>
@@ -273,6 +291,7 @@
 <script src="desk-web.js"></script>
 <script src="rich.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/markdown-it@14.1.0/dist/markdown-it.min.js"></script>
+<script src="extras.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
