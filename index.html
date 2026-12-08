@@ -75,8 +75,8 @@
           </div>
           <input id="logs-search" type="search" placeholder="Filter text or /regex/" aria-label="Filter log text">
           <label class="logs-lines-label">Show
-            <select id="logs-limit" aria-label="Number of log lines">
-              <option value="100">100</option><option value="500">500</option><option value="1000" selected>1k</option><option value="5000">5k</option>
+            <select id="logs-limit" aria-label="Log scale (number of lines)">
+              <option value="1000" selected>1k</option><option value="10000">10k</option><option value="100000">100k</option><option value="1000000">1M</option>
             </select>
             lines
           </label>
@@ -87,7 +87,7 @@
           <button id="logs-more" class="logs-icon" type="button" title="More" aria-label="More log options" aria-haspopup="true" aria-expanded="false"><span data-ic="more" data-size="17"></span></button>
         </div>
         <div class="logs-table">
-          <div class="logs-columns"><span>#</span><span>Time</span><span>Level</span><span>Category</span><span>Message</span></div>
+          <div class="logs-columns"><label class="logs-check" title="Select all visible lines"><input type="checkbox" id="logs-checkall" aria-label="Select all visible log lines"></label><span>#</span><span>Time</span><span>Level</span><span>Category</span><span>Message</span></div>
           <div id="logs-entries" class="logs-entries" role="log" aria-live="off"></div>
         </div>
         <div class="logs-foot"><span id="logs-count"></span><div id="logs-selbar" class="logs-selbar" hidden></div><span class="sp"></span><button id="logs-wizard" type="button" class="logs-wizard"><span data-ic="wand" data-size="15"></span>Logging settings</button></div>

@@ -649,7 +649,7 @@ function trashCard(it){
       preview=el('img',{class:'trash-image',alt:it.name||'Deleted image'});
       loadUrl(it,true).then(url=>preview.src=url).catch(()=>{preview.alt='Image preview unavailable'})
     }else if(it.type==='rich')preview=richNode(it.html||'', 'trash-rich');
-    else if(it.type==='text')preview=isSnippet(it.text||'')?snippetView(it.text,snippetMode(it),'card'):el('pre',{class:'wrapped'},...highlight(it.text||''));
+    else if(it.type==='text')preview=snippetView(it.text||'',snippetMode(it),'card');
     else preview=el('div',{class:'file'},el('div',{class:'ftag'},ext(it.name)),el('div',{},el('b',{},it.name||'File'),el('span',{},fmtSize(it.size||0))));
   }
   const toggleFold=()=>{setTFold(it.id,!folded);render()};
@@ -754,8 +754,8 @@ function catPill(it){
   const sel=el('select',{'aria-label':'Hub',title:'Move to another hub',onchange:e=>{const v=e.target.value;mutate('update',{id:it.id,patch:{cat:v}},()=>{it.cat=v})}},...S.cats.map(c=>el('option',{value:c,selected:c===it.cat},c)));
   return el('label',{class:'catpill',style:'--cc:'+catColor(it.cat||''),title:'Hub'},el('i',{class:'dot'}),sel)}
 function cardContent(it,variant){
-  const txt=it.type==='text',multi=txt&&isSnippet(it.text);
-  if(txt)return multi?snippetView(it.text,it.lang,variant||'card'):el('pre',{class:'wrapped'},...highlight(it.text));
+  const txt=it.type==='text';
+  if(txt)return snippetView(it.text,snippetMode(it),variant||'card');
   if(it.type==='rich')return richNode(it.html,'cardrich');
   if(it.type==='image'){const im=el('img',{alt:it.name});lazyImg(im,()=>loadUrl(it,true).then(u=>im.src=u).catch(()=>{im.alt='Could not load image'}));return im}
   return el('div',{class:'file'},el('div',{class:'ftag'},ext(it.name)),el('div',{},el('b',{},it.name),el('span',{},fmtSize(it.size||0))))}
@@ -1095,12 +1095,52 @@ function snippetHighlight(text,mode,name='',mime=''){
   if(mode==='plain')return[text];
   if(mode!=='auto')return highlightSource(text,'snippet.'+LANGUAGE_EXT[mode]);
   return highlightSource(text,name,mime)}
-function snippetView(text,mode='auto',variant=''){
+function snippetView(text,mode='auto',variant='',highlighted=snippetHighlight(text,mode)){
   const gutter=el('div',{class:'snippet-gutter','aria-hidden':'true'},
     text.split('\n').map((_,i)=>String(i+1)).join('\n'));
-  const code=el('pre',{class:'snippet-code'},...snippetHighlight(text,mode));
+  const code=el('pre',{class:'snippet-code'},...highlighted,...(variant==='viewer'?['\n']:[]));
   code.addEventListener('scroll',()=>{gutter.scrollTop=code.scrollTop});
-  return el('div',{class:'snippet-view'+(variant?' '+variant:'')},gutter,code)}
+  return el('div',{class:'snippet-view'+(variant?' '+variant:'')+(variant==='viewer'?' fit':'')},gutter,code)}
+
+/* ---------- auto-sized code pane ----------
+   One pane shape is shared by the snippet popup (preview + edit) and the Drive file preview (preview + edit).
+   Height follows the line count: 1 line = a small card, more lines = a taller card, up to a cap, then it scrolls.
+   A horizontal scrollbar only gets room when a line is actually wider than the pane. */
+const PANE_MAX=640;                                    // tallest a code pane gets before it scrolls (px)
+const PANE_SCROLLER='.hlta,.snippet-code,.preview-source';
+function fitCodePane(box,dialog){
+  if(!box||!box.isConnected||!box.offsetParent)return;
+  const sc=box.querySelector(PANE_SCROLLER),gut=box.querySelector('.hl-gutter,.snippet-gutter,.preview-gutter'),pre=box.querySelector('.hl');
+  if(!sc)return;
+  const boxCss=getComputedStyle(box),sbs=parseFloat(boxCss.getPropertyValue('--sbsize'))||11;
+  const scCss=getComputedStyle(sc),lh=parseFloat(scCss.lineHeight)||22,pad=parseFloat(scCss.paddingTop)+parseFloat(scCss.paddingBottom);
+  const border=parseFloat(boxCss.borderTopWidth)+parseFloat(boxCss.borderBottomWidth);
+  const lines=sc.tagName==='TEXTAREA'?sc.value.split('\n').length:gut?gut.textContent.split('\n').length:1;
+  let cap=PANE_MAX;
+  if(dialog&&dialog.open&&dialog.firstElementChild&&box.parentElement){
+    const body=getComputedStyle(box.parentElement),dmax=parseFloat(getComputedStyle(dialog).maxHeight)||window.innerHeight*.86;
+    cap=Math.min(PANE_MAX,dmax-dialog.firstElementChild.offsetHeight-parseFloat(body.paddingTop)-parseFloat(body.paddingBottom)-4)}
+  cap=Math.max(cap,lh*3+pad+border);
+  const natural=lines*lh+pad+border,inner=box.clientWidth-(gut?gut.offsetWidth:0);
+  let vert=natural>cap,horiz=false;
+  for(let i=0;i<2;i++){horiz=sc.scrollWidth>inner-(vert?sbs:0)+.5;vert=natural+(horiz?sbs:0)>cap}
+  box.style.setProperty('--sb',horiz?sbs+'px':'0px');       // keeps gutter + colour layer the same length as the scroller
+  box.style.setProperty('--sbw',vert?sbs+'px':'0px');
+  box.style.height=Math.ceil(Math.min(natural+(horiz?sbs:0),cap))+'px';
+  if(!vert)sc.scrollTop=0;if(!horiz)sc.scrollLeft=0;
+  if(pre){pre.scrollTop=sc.scrollTop;pre.scrollLeft=sc.scrollLeft}
+  if(gut)gut.scrollTop=sc.scrollTop}
+const paneScroller=root=>root&&root.querySelector(PANE_SCROLLER);
+const paneScroll=root=>{const s=paneScroller(root);return s?{top:s.scrollTop,left:s.scrollLeft}:null};
+function restorePaneScroll(root,pos){          // same offsets in preview and edit, because both panes use identical metrics
+  if(!pos)return;
+  const apply=()=>{const s=paneScroller(root);if(s){s.scrollTop=pos.top;s.scrollLeft=pos.left}};
+  apply();requestAnimationFrame(apply)}
+function placeCaretAtScroll(ta,top){           // caret starts on the first line you were looking at, so typing never jumps the view
+  const lh=parseFloat(getComputedStyle(ta).lineHeight)||22,v=ta.value,total=v.split('\n').length;
+  let line=Math.min(total-1,Math.max(0,Math.round(top/lh))),off=0;
+  while(line-->0){const n=v.indexOf('\n',off);if(n<0)break;off=n+1}
+  ta.setSelectionRange(off,off)}
 function linkify(t){return t.split(/(https?:\/\/[^\s<>"]+)/g).map((x,i)=>i%2?el('a',{href:x,target:'_blank',rel:'noopener',style:'color:var(--acc)'},x):x)}
 function lightbox(it){const o=el('div',{id:'lb',onclick:()=>o.remove()},el('img'));document.body.append(o);loadUrl(it).then(u=>o.firstChild.src=u)}
 function softDel(it){
@@ -1204,11 +1244,13 @@ const copyNewest=()=>{const it=HI().find(i=>!i.pending&&i.type!=='file');if(it)c
 
 function resizeComposer(){
   const box=$('#txt');
+  const editor=box.closest('.hlbox');
   box.style.height='auto';
+  editor.style.height='auto';
   const maxHeight=Math.max(64,Math.floor(window.innerHeight/2)-120);
   const height=Math.min(Math.max(box.scrollHeight,64),maxHeight);
   box.style.height=height+'px';
-  box.closest('.hlbox').style.height=height+'px'}
+  editor.style.height=height+'px'}
 function updateComposerLanguage(text){
   const language=sourceLanguage(text);
   $('#composer-language').textContent=text.trim()?'Detected '+languageLabel(language):''}
@@ -1283,12 +1325,13 @@ addEventListener('drop',e=>{e.preventDefault();dc=0;document.body.classList.remo
 
 /* ---------- Popup viewer / editor (double-click a card) ---------- */
 const VM={id:null,editing:false,readOnly:false,contentMode:'preview',ed:null,ta:null,paint:null,down:null};
+window.addEventListener('resize',()=>{fitViewer();fitPreview()});
 const $v=()=>$('#viewer'),curItem=()=> (VM.readOnly?S.trash:S.items).find(i=>i.id===VM.id);
 let previewUrl=null,previewToken=0;
 const previewDialog=$('#preview');
 let previewHeader=null,previewCopy=null,previewFile=null,previewText=null,previewMime='',previewEditing=false,previewMode='auto',previewDisplay='code',previewEditor=null;
 function clearPreviewUrl(){if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=null}}
-previewDialog.addEventListener('close',()=>{previewToken++;clearPreviewUrl();previewHeader=null;previewCopy=null;previewFile=null;previewText=null;previewEditing=false});
+previewDialog.addEventListener('close',()=>{previewDialog.classList.remove('content-sized');previewToken++;clearPreviewUrl();previewHeader=null;previewCopy=null;previewFile=null;previewText=null;previewEditing=false});
 function previewEmpty(message,detail=''){
   return el('div',{class:'empty'},el('div',{class:'big'},icon('file',26)),el('b',{},message),detail?el('p',{},detail):'')}
 function setPreviewCopy(content){
@@ -1320,10 +1363,15 @@ function highlightJson(text){
   return out}
 function previewCode(text,highlighted){
   const lines=el('div',{class:'preview-gutter','aria-hidden':'true'},Array.from({length:text.split('\n').length},(_,i)=>String(i+1)).join('\n'));
-  const code=el('pre',{class:'preview-text preview-source'},...highlighted);
-  const pane=el('div',{class:'preview-code'},lines,code);
+  const code=el('pre',{class:'preview-text preview-source'},...highlighted,'\n');
+  const pane=el('div',{class:'preview-code fit'},lines,code);
   code.addEventListener('scroll',()=>{lines.scrollTop=code.scrollTop});
   return pane}
+function fitPreview(){      // code panes make the dialog content-sized; rendered documents keep the fixed dialog
+  if(!previewDialog.open)return;
+  const box=previewDialog.querySelector('.preview-body .fit');
+  previewDialog.classList.toggle('content-sized',!!box);
+  if(box)fitCodePane(box,previewDialog)}
 function showPreviewText(text,file,mime){
   const body=previewDialog.querySelector('.preview-body');
   if(isHtmlFile(file.name,mime)&&previewDisplay==='preview'){
@@ -1339,9 +1387,13 @@ function showPreviewText(text,file,mime){
     setPreviewCopy({text});
   }else if(mime==='text/csv'||/\.csv$/i.test(file.name)){
     const csv=parseCsvPreview(text),table=el('table',{class:'preview-table'});
-    csv.rows.forEach((row,ri)=>table.append(el('tr',{},...row.map(value=>el(ri===0?'th':'td',{},value)))));
+    csv.rows.forEach((row,ri)=>table.append(el('tr',{},
+      el(ri===0?'th':'td',{class:'preview-row-number'},ri===0?'#':String(ri)),
+      ...row.map(value=>el(ri===0?'th':'td',{},value)))));
     body.replaceChildren(table);
-    setPreviewCopy({html:cleanHtml(table.outerHTML),text:csv.rows.map(row=>row.join('\t')).join('\n')});
+    const copyTable=table.cloneNode(true);
+    copyTable.querySelectorAll('.preview-row-number').forEach(cell=>cell.remove());
+    setPreviewCopy({html:cleanHtml(copyTable.outerHTML),text:csv.rows.map(row=>row.join('\t')).join('\n')});
     if(csv.truncated)body.append(el('p',{class:'preview-note'},'CSV preview limited to 500 rows and 50 columns.'));
   }else if((mime==='application/json'||mime.endsWith('+json')||/\.(json|jsonc)$/i.test(file.name))&&(previewMode==='auto'||previewMode==='json')){
     const formatted=formatJsonPreview(text);
@@ -1352,7 +1404,7 @@ function showPreviewText(text,file,mime){
     body.replaceChildren(previewCode(text,snippetHighlight(text,previewMode,file.name,mime)));
     setPreviewCopy({text});
   }
-  updatePreviewControls()
+  fitPreview();updatePreviewControls()
 }
 function updatePreviewControls(){
   if(!previewHeader)return;
@@ -1378,23 +1430,26 @@ function updatePreviewControls(){
 }
 function setPreviewEditing(editing){
   if(!previewHeader||!previewFile||previewText===null)return;
+  const body=previewDialog.querySelector('.preview-body'),scroll=paneScroll(body);   // remember where you were looking
   previewEditing=editing;
-  const body=previewDialog.querySelector('.preview-body');
   if(editing){
     const editor=hlEditor(previewText,{
       onSave:S.view==='drive'?saveDrivePreview:null,
       highlightText:text=>snippetHighlight(text,previewMode,previewFile.name,previewMime),
-      lineNumbers:true
+      lineNumbers:true,fit:true
     });
     previewEditor=editor;
-    editor.ta.addEventListener('input',()=>updatePreviewControls());
+    editor.ta.addEventListener('input',()=>{updatePreviewControls();fitPreview()});
     editor.ta.classList.add('preview-edit-ta');
     editor.ta.setAttribute('aria-label','File contents');
     if(S.view!=='drive')editor.ta.readOnly=true;
     editor.ta.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();isDocumentFile(previewFile.name,previewMime)?setDocumentFileView('preview'):setPreviewEditing(false)}});
     body.classList.add('edit');
-    body.replaceChildren(editor.root);editor.ta.focus();
-  }else{previewEditor=null;body.classList.remove('edit');showPreviewText(previewText,previewFile,previewMime)}
+    body.replaceChildren(editor.root);fitPreview();
+    if(scroll)placeCaretAtScroll(editor.ta,scroll.top);
+    editor.ta.focus({preventScroll:true});restorePaneScroll(body,scroll)
+  }else{
+    previewEditor=null;body.classList.remove('edit');showPreviewText(previewText,previewFile,previewMime);restorePaneScroll(body,scroll)}
   updatePreviewControls()
 }
 function setDocumentFileView(mode){
@@ -1446,6 +1501,7 @@ function openFilePreview(file){
   clearPreviewUrl();
   previewHeader=null;previewCopy=null;
   previewFile=file;previewText=null;previewMime='';previewEditing=false;previewMode='auto';previewDisplay='preview';previewEditor=null;
+  previewDialog.classList.remove('content-sized');
   const token=++previewToken;
   const head=el('div',{class:'vhead'},el('span',{class:'tbadge t-file'},icon('file',14)),
     el('b',{class:'vkind',title:file.name},file.name),el('span',{class:'sp'}),
@@ -1515,8 +1571,13 @@ function openViewer(it,edit=false,readOnly=false){
   if(it.pending)return;
   if(it.type==='file'){openFilePreview({id:it.fid,name:it.name,mime:it.mime,size:it.size});return}
   VM.id=it.id;VM.readOnly=readOnly;VM.contentMode=(it.type==='rich'||it.type==='text'&&textDocumentKind(it.text))&&edit?'code':'preview';VM.editing=!!edit&&!readOnly&&(it.type==='text'||it.type==='rich');
-  paintVHead();paintVBody();if(!$v().open)$v().showModal();focusEditor()}
-const focusEditor=()=>{if(VM.editing)(VM.ta||VM.ed)?.focus()};
+  paintVHead();paintVBody();if(!$v().open)$v().showModal();focusEditor();
+  requestAnimationFrame(fitViewer)}
+const focusEditor=scroll=>{
+  if(!VM.editing)return;
+  const target=VM.ta||VM.ed;if(!target)return;
+  if(VM.ta&&scroll)placeCaretAtScroll(VM.ta,scroll.top);
+  target.focus({preventScroll:true})};
 function paintVHead(){
   const it=curItem();if(!it){closeViewer(true);return}
   const editable=it.type==='text'||it.type==='rich';
@@ -1547,7 +1608,7 @@ function paintVHead(){
       contentTabs,
       lang,
       act('copy','Copy',copyViewer),
-      VM.readOnly?'':it.type==='rich'?(VM.editing?act('check','Save and close (Ctrl+Enter)',finishEdit,'go'):''):editable?(VM.editing?act('check','Done (Ctrl+Enter)',finishEdit,'go'):act('edit','Edit',startEdit)):'',
+      VM.readOnly?'':editable?(VM.editing?act('check','Save and return to preview (Ctrl+Enter)',finishEdit,'go'):act('edit','Edit',startEdit)):'',
       !editable?act('dl','Download',()=>download(it)):'',
       VM.readOnly?'':el('i',{class:'vsep'}),
       VM.readOnly?'':act('pin',it.pinned?'Unpin':'Pin',()=>mutate('update',{id:it.id,patch:{pinned:!it.pinned}},()=>{it.pinned=!it.pinned}),it.pinned?'on':''),
@@ -1559,22 +1620,26 @@ function refreshViewerLanguage(text){
   const it=curItem();if(!it||snippetMode(it)!=='auto')return;
   updateLanguageOption($v().querySelector('.snippet-mode select'),text,it.type==='rich'?'snippet.html':'',it.type==='rich'?'text/html':'')
 }
+function fitViewer(){
+  const v=$v();if(!v.open)return;
+  const box=v.querySelector('.vbody .fit');if(box)fitCodePane(box,v)}
 function paintVBody(){
   const it=curItem();if(!it)return;
+  $v().classList.toggle('content-sized',it.type==='text'&&!textDocumentKind(it.text)||VM.editing&&(it.type==='text'||it.type==='rich'));
   const b=el('div',{class:'vbody'+(VM.editing?' edit':'')});VM.ta=VM.ed=VM.paint=null;
   if(it.type==='text'){
     const multi=isSnippet(it.text),kind=textDocumentKind(it.text);
-    if(VM.editing){const h=hlEditor(it.text,{onSave:finishEdit,highlightText:t=>snippetHighlight(t,snippetMode(it)),lineNumbers:multi||!!kind});VM.ta=h.ta;VM.paint=h.paint;h.ta.addEventListener('input',()=>refreshViewerLanguage(h.ta.value));b.append(h.root)}
+    if(VM.editing){const h=hlEditor(it.text,{onSave:finishEdit,highlightText:t=>snippetHighlight(t,snippetMode(it)),lineNumbers:true,fit:true});VM.ta=h.ta;VM.paint=h.paint;h.ta.addEventListener('input',()=>{fitViewer();refreshViewerLanguage(h.ta.value)});b.append(h.root)}
     else if(kind==='markdown')b.append(markdownPreviewNode(it.text));
     else if(kind==='html')b.append(richNode(it.text,'vrich'));
     else if(multi)b.append(snippetView(it.text,snippetMode(it),'viewer'));
-    else b.append(el('pre',{class:'vpre wrapped',ondblclick:startEdit},...highlight(it.text)))}
+    else b.append(snippetView(it.text,snippetMode(it),'viewer',highlight(it.text)))}
   else if(it.type==='rich'){
-    if(VM.editing){const h=hlEditor(it.html||'',{onSave:finishEdit,highlightText:t=>snippetHighlight(t,snippetMode(it),'snippet.html','text/html'),lineNumbers:true});VM.ta=h.ta;VM.paint=h.paint;VM.ta.setAttribute('aria-label','Rich text HTML source');h.ta.addEventListener('input',()=>refreshViewerLanguage(h.ta.value));b.append(h.root)}
+    if(VM.editing){const h=hlEditor(it.html||'',{onSave:finishEdit,highlightText:t=>snippetHighlight(t,snippetMode(it),'snippet.html','text/html'),lineNumbers:true,fit:true});VM.ta=h.ta;VM.paint=h.paint;VM.ta.setAttribute('aria-label','Rich text HTML source');h.ta.addEventListener('input',()=>{fitViewer();refreshViewerLanguage(h.ta.value)});b.append(h.root)}
     else b.append(richNode(it.html,'vrich'))}
   else if(it.type==='image'){const im=el('img',{class:'vimg',alt:it.name});loadUrl(it).then(u=>im.src=u).catch(()=>{im.alt='Could not load image'});b.append(im)}
   else b.append(el('div',{class:'vfile'},el('div',{class:'ftag big'},ext(it.name)),el('b',{},it.name),el('span',{},fmtSize(it.size||0)),el('button',{class:'pri',onclick:()=>download(it)},icon('dl',16),'Download')));
-  $v().querySelector('.vbody')?.remove();$v().append(b)}
+  $v().querySelector('.vbody')?.remove();$v().append(b);fitViewer()}
 function viewerValue(){
   const it=curItem();
   if(it.type==='text')return{text:VM.ta.value};
@@ -1590,12 +1655,41 @@ function commitViewer(){
   const it=curItem();if(!it)return;const v=viewerValue();
   const changed=it.type==='text'?v.text!==it.text:v.html!==cleanHtml(it.html||'');
   if(changed){mutate('update',{id:it.id,patch:v},()=>Object.assign(it,v));toast('Saved',true)}}
-function startEdit(){const it=curItem();if(!it||VM.readOnly||VM.editing||!(it.type==='text'||it.type==='rich'))return;if(it.type==='rich'||it.type==='text'&&textDocumentKind(it.text))VM.contentMode='code';VM.editing=true;paintVHead();paintVBody();focusEditor()}
+function viewerScrollPosition(){
+  const body=$v().querySelector('.vbody');
+  if(!body)return{top:0,left:0};
+  const content=body.querySelector('.hlta,.snippet-code');
+  return{top:body.scrollTop+(content?content.scrollTop:0),left:body.scrollLeft+(content?content.scrollLeft:0)}
+}
+function restoreViewerScroll(position){
+  requestAnimationFrame(()=>{
+    const body=$v().querySelector('.vbody');
+    if(!body)return;
+    const content=body.querySelector('.hlta,.snippet-code');
+    body.scrollTop=Math.min(position.top,Math.max(0,body.scrollHeight-body.clientHeight));
+    body.scrollLeft=Math.min(position.left,Math.max(0,body.scrollWidth-body.clientWidth));
+    if(content){
+      content.scrollTop=Math.max(0,position.top-body.scrollTop);
+      content.scrollLeft=Math.max(0,position.left-body.scrollLeft)
+    }
+  })
+}
+function startEdit(){
+  const it=curItem();if(!it||VM.readOnly||VM.editing||!(it.type==='text'||it.type==='rich'))return;
+  const scroll=viewerScrollPosition();
+  if(it.type==='rich'||it.type==='text'&&textDocumentKind(it.text))VM.contentMode='code';
+  VM.editing=true;paintVHead();paintVBody();focusEditor(scroll);restoreViewerScroll(scroll)
+}
 function setContentMode(mode){
   const it=curItem();if(!it||!(it.type==='rich'||it.type==='text'&&textDocumentKind(it.text))||VM.contentMode===mode)return;
+  const scroll=viewerScrollPosition();
   if(mode==='preview'&&VM.editing)commitViewer();
-  VM.contentMode=mode;VM.editing=mode==='code'&&!VM.readOnly;paintVHead();paintVBody();focusEditor()}
-function finishEdit(){if(VM.readOnly)return;commitViewer();closeViewer(true)}
+  VM.contentMode=mode;VM.editing=mode==='code'&&!VM.readOnly;paintVHead();paintVBody();focusEditor(scroll);restoreViewerScroll(scroll)}
+function finishEdit(){
+  if(VM.readOnly||!VM.editing)return;
+  const scroll=viewerScrollPosition();
+  commitViewer();VM.editing=false;VM.contentMode='preview';paintVHead();paintVBody();restoreViewerScroll(scroll)
+}
 function closeViewer(skipSave){if(!skipSave)commitViewer();VM.editing=false;VM.readOnly=false;VM.id=null;if($v().open)$v().close()}
 async function copyViewer(){
   const it=curItem();if(!it)return;
@@ -2153,12 +2247,119 @@ function logCat(entry){
   if(k==='request')return LOG_BG.test(entry.message)?'ping':'audit';
   return 'system'}
 /* "POST /sync/plan 200 · 99 ms" -> method badge, path, coloured status, duration */
+/* ---------- Log rendering: scale, ids, highlighting, windowed list ---------- */
+const LOG_ROW=29;                                        // height of a collapsed row (px); keeps the window maths exact
+const LOG_SCALES=[1000,10000,100000,1000000];
+const logIdWidth=()=>String(LOGS.limit).length;          // 1k -> 4 digits, 10k -> 5, 100k -> 6, 1M -> 7
+const logId=n=>String(n).padStart(logIdWidth(),'0');     // every row (old and new) is padded to the current scale
+const numberLogs=list=>{list.forEach((x,i)=>{x.seq=i+1});return list};   // seq is unique per scale (1..limit) and ignores filters
+LOGS.heights=new Map();LOGS.view=null;LOGS.win=null;LOGS.lastLoad=0;
+/* Message highlighting: one pass, soft colours, regular weight. */
+const LOG_TOKEN=new RegExp([
+  '(?<str>"[^"\\n]*")',
+  '(?<url>https?://[^\\s"<>]+)',
+  '(?<path>[A-Za-z]:\\\\.*?(?=\\s+(?:→|->)\\s|\\s·\\s|$))',
+  '(?<arrow>→|->)',
+  '(?<dot>\\s·\\s)',
+  '(?<bad>\\b(?:errors?|failed|failure|exception|uncaught|denied|refused|timed out|could not)\\b)',
+  '(?<warn>\\b(?:warning|skipped|retry|retrying|offline|paused)\\b)',
+  '(?<good>\\b(?:saved|started|synced|restored|connected|completed|created|uploaded)\\b)',
+  '(?<num>(?<![\\w.])\\d+(?:[.,]\\d+)?(?:\\s?(?:ms|kb|mb|gb|s|%))?(?![\\w]))'
+].join('|'),'gi');
+function logRich(text){
+  const out=[];let last=0;
+  for(const m of text.matchAll(LOG_TOKEN)){
+    if(m.index>last)out.push(text.slice(last,m.index));
+    const key=Object.keys(m.groups).find(k=>m.groups[k]!==undefined);
+    out.push(el('span',{class:'lt-'+key},m[0]));last=m.index+m[0].length}
+  if(last<text.length)out.push(text.slice(last));
+  return out}
 function logMessage(text){
   const m=/^(GET|POST|PUT|PATCH|DELETE)\s+(\S+)\s+(\d{3})(?:\s*·\s*(\d+)\s*ms)?(.*)$/.exec(text);
-  if(!m)return text;
-  const code=Number(m[3]);
-  return[el('span',{class:'logs-method '+m[1].toLowerCase()},m[1]),el('span',{class:'logs-path'},m[2]),el('span',{class:'logs-code '+(code>=400?'bad':'ok')},m[3]),
-    m[4]?el('span',{class:'logs-ms'},m[4]+' ms'):'',m[5]&&m[5].trim()?el('span',{class:'logs-rest'},m[5].replace(/^\s*·\s*/,'')):'']}
+  if(m){
+    const code=Number(m[3]);
+    return[el('span',{class:'logs-method '+m[1].toLowerCase()},m[1]),el('span',{class:'logs-path'},m[2]),el('span',{class:'logs-code '+(code>=400?'bad':'ok')},m[3]),
+      m[4]?el('span',{class:'logs-ms'},m[4]+' ms'):'',m[5]&&m[5].trim()?el('span',{class:'logs-rest'},...logRich(m[5].replace(/^\s*·\s*/,''))):'']}
+  const label=/^([A-Z][A-Za-z ]{2,28}):\s+(.+)$/.exec(text);
+  if(label){
+    const items=label[1]==='Changed settings'
+      ?label[2].split(/,\s*/).flatMap((x,i)=>[...(i?[el('span',{class:'lt-sep'},', ')]:[]),el('span',{class:'lt-item'},x)])
+      :logRich(label[2]);
+    return[el('span',{class:'logs-text'},el('span',{class:'lt-label'},...logRich(label[1]),':'),' ',...items)]}
+  return[el('span',{class:'logs-text'},...logRich(text))]}
+function logTimeNode(date){                              // hh:mm:ss stays bright, .milliseconds and AM/PM fade back
+  const parts=logTime.formatToParts(date),nodes=[];
+  parts.forEach((p,i)=>{
+    if(p.type==='literal'&&parts[i+1]&&parts[i+1].type==='fractionalSecond')return;
+    if(p.type==='fractionalSecond')nodes.push(el('span',{class:'lt-dim'},'.'+p.value));
+    else if(p.type==='dayPeriod')nodes.push(el('span',{class:'lt-dim'},p.value));
+    else nodes.push(p.value)});
+  return el('time',{title:date.toLocaleString()},...nodes)}
+async function copyLogEntry(entry){
+  try{await desk.clipWrite({text:formatLogs([entry],'log')});toast('Log entry copied',true)}
+  catch(e){toast('Could not copy log entry: '+e.message)}}
+function logRows(entry,index,visible){
+  const date=new Date(entry.time),expanded=LOGS.expanded.has(entry.id),flat=entry.message.replace(/\s+/g,' ');
+  const preview=flat.length>400?flat.slice(0,400)+'…':flat;
+  const toggle=()=>{expanded?LOGS.expanded.delete(entry.id):LOGS.expanded.add(entry.id);LOGS.follow=false;syncFollow();renderLogs()};
+  const cat=logCat(entry),picked=LOGS.sel.has(entry.id);
+  const pick=e=>{
+    if(e.shiftKey&&LOGS.anchor){const ids=visible.map(x=>x.id),a=ids.indexOf(LOGS.anchor),b=ids.indexOf(entry.id);
+      if(a>-1&&b>-1){const[lo,hi]=a<b?[a,b]:[b,a];if(!(e.ctrlKey||e.metaKey))LOGS.sel.clear();ids.slice(lo,hi+1).forEach(id=>LOGS.sel.add(id));getSelection().removeAllRanges();LOGS.follow=false;syncFollow();renderLogs();return}}
+    picked?LOGS.sel.delete(entry.id):LOGS.sel.add(entry.id);LOGS.anchor=entry.id;LOGS.follow=false;syncFollow();renderLogs()};
+  const row=el('article',{class:'logs-row cat-'+cat+(expanded?' expanded':'')+(picked?' selected':''),'data-id':entry.id,'aria-selected':String(picked),onclick:e=>{
+    if(e.target.closest('button'))return;
+    if(e.ctrlKey||e.metaKey||e.shiftKey){e.preventDefault();pick(e);return}
+    if(getSelection().toString())return;
+    if(LOGS.sel.size){LOGS.sel.clear();LOGS.anchor=entry.id}
+    toggle()}},
+    el('label',{class:'logs-check',title:picked?'Deselect line (Shift+click for a range)':'Select line (Shift+click for a range)',onclick:e=>e.stopPropagation()},el('input',{type:'checkbox',checked:picked,'aria-label':'Select log line '+logId(entry.seq||index+1),onclick:e=>{e.stopPropagation();e.preventDefault();pick(e)}})),
+    el('span',{class:'logs-number'},el('button',{class:'logs-expand',type:'button',title:expanded?'Fold entry':'Expand entry','aria-expanded':String(expanded),onclick:toggle},icon('chev',12)),el('span',{class:'logs-id'},logId(entry.seq||index+1))),
+    logTimeNode(date),
+    el('span',{class:'logs-level '+entry.level.toLowerCase()},entry.level),
+    el('span',{class:'logs-cat '+cat,title:'Source: '+entry.source},LOG_CAT_LABEL[cat]),
+    el('span',{class:'logs-message',title:entry.message},logMessage(preview)),
+    el('button',{class:'logs-row-copy',type:'button',title:picked&&LOGS.sel.size>1?`Copy ${LOGS.sel.size} selected lines`:'Copy line','aria-label':'Copy log line',onclick:e=>{e.stopPropagation();
+      picked&&LOGS.sel.size>1?copySelectedLogs():copyLogEntry(entry).then(()=>{const b=e.currentTarget||e.target.closest('button');if(b){b.classList.add('done');setTimeout(()=>b.classList.remove('done'),1100)}})}},icon('copy',13)));
+  return expanded?[row,el('div',{class:'logs-detail'},el('button',{class:'logs-copy-entry',type:'button',onclick:()=>copyLogEntry(entry)},'Copy entry'),el('pre',{},entry.message))]:[row]}
+/* Only the rows near the viewport exist in the DOM, so 100k or 1M lines scroll as smoothly as 1k. */
+function logTops(visible){
+  if(!LOGS.expanded.size)return null;
+  const n=visible.length,tops=new Float64Array(n+1);
+  for(let i=0;i<n;i++){const id=visible[i].id;tops[i+1]=tops[i]+(LOGS.expanded.has(id)?(LOGS.heights.get(id)||LOG_ROW+130):LOG_ROW)}
+  return tops}
+const logTopOf=(v,i)=>v.tops?v.tops[i]:i*LOG_ROW;
+const logTotal=v=>logTopOf(v,v.visible.length);
+function logIndexAt(v,y){
+  const n=v.visible.length;
+  if(!v.tops)return Math.min(n,Math.max(0,Math.floor(y/LOG_ROW)));
+  let lo=0,hi=n;while(lo<hi){const mid=(lo+hi)>>1;if(v.tops[mid+1]<=y)lo=mid+1;else hi=mid}
+  return lo}
+function paintLogWindow(force){
+  const list=$('#logs-entries'),v=LOGS.view;if(!v)return;
+  const n=v.visible.length;
+  if(!n){list.replaceChildren(el('div',{class:'logs-empty'},'No log entries match these filters.'));LOGS.win=null;return}
+  const OVER=14,top=list.scrollTop,h=list.clientHeight||700;
+  const start=Math.max(0,logIndexAt(v,top)-OVER),end=Math.min(n,logIndexAt(v,top+h)+1+OVER);
+  if(!force&&LOGS.win&&LOGS.win.v===v&&LOGS.win.start===start&&LOGS.win.end===end)return;
+  LOGS.win={v,start,end};
+  const nodes=[el('div',{class:'logs-pad',style:`height:${logTopOf(v,start)}px`})];
+  for(let i=start;i<end;i++)nodes.push(...logRows(v.visible[i],i,v.visible));
+  nodes.push(el('div',{class:'logs-pad',style:`height:${Math.max(0,logTotal(v)-logTopOf(v,end))}px`}));
+  const keep=list.scrollTop;list.replaceChildren(...nodes);if(list.scrollTop!==keep)list.scrollTop=keep;
+  measureExpandedLogs(list,v)}
+function measureExpandedLogs(list,v){                    // expanded rows have free height: measure them once so the spacers stay honest
+  if(!LOGS.expanded.size)return;
+  let changed=false;
+  list.querySelectorAll('.logs-row.expanded').forEach(row=>{
+    const next=row.nextElementSibling,detail=next&&next.classList.contains('logs-detail')?next:null;
+    let hgt=row.offsetHeight;
+    if(detail){const cs=getComputedStyle(detail);hgt+=detail.offsetHeight+parseFloat(cs.marginTop)+parseFloat(cs.marginBottom)}
+    if(Math.abs((LOGS.heights.get(row.dataset.id)||0)-hgt)>1){LOGS.heights.set(row.dataset.id,hgt);changed=true}});
+  if(changed&&!LOGS.remeasuring){LOGS.remeasuring=true;v.tops=logTops(v.visible);paintLogWindow(true);LOGS.remeasuring=false}}
+(()=>{let queued=false;
+  $('#logs-entries').addEventListener('scroll',()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;paintLogWindow()})},{passive:true});
+  addEventListener('resize',()=>{if(S.view!=='logs')return;LOGS.heights.clear();if(LOGS.view)LOGS.view.tops=logTops(LOGS.view.visible);paintLogWindow(true)})})();
 function renderLogs(){
   const list=$('#logs-entries'),visible=visibleLogs(),search=$('#logs-search').value.trim();
   let regexError='';
@@ -2171,44 +2372,15 @@ function renderLogs(){
   $('#logs-count').textContent=`${visible.length} shown of ${LOGS.entries.length} loaded${LOGS.truncated?' (older entries omitted)':''} · ${days?`Kept ${days} days`:'Kept indefinitely'}`;
   const sources=[...new Set(LOGS.entries.map(entry=>entry.source).filter(Boolean))].sort();
   LOGS.sources=sources;paintLogPick();
-  if(regexError){list.replaceChildren(el('div',{class:'logs-empty'},`Invalid regular expression: ${regexError}`));return}
-  const rows=[];
-  const copyEntry=async entry=>{
-    try{await desk.clipWrite({text:formatLogs([entry],'log')});toast('Log entry copied',true)}
-    catch(e){toast('Could not copy log entry: '+e.message)}
-  };
-  const keepTop=list.scrollTop;
-  visible.forEach((entry,index)=>{
-    const date=new Date(entry.time),expanded=LOGS.expanded.has(entry.id),flat=entry.message.replace(/\s+/g,' ');
-    const preview=flat.length>400?flat.slice(0,400)+'…':flat;
-    const toggle=()=>{expanded?LOGS.expanded.delete(entry.id):LOGS.expanded.add(entry.id);LOGS.follow=false;syncFollow();renderLogs()};
-    const cat=logCat(entry);
-    const picked=LOGS.sel.has(entry.id);
-    const pick=e=>{
-      if(e.shiftKey&&LOGS.anchor){const ids=visible.map(x=>x.id),a=ids.indexOf(LOGS.anchor),b=ids.indexOf(entry.id);
-        if(a>-1&&b>-1){const[lo,hi]=a<b?[a,b]:[b,a];if(!(e.ctrlKey||e.metaKey))LOGS.sel.clear();ids.slice(lo,hi+1).forEach(id=>LOGS.sel.add(id));getSelection().removeAllRanges();LOGS.follow=false;syncFollow();renderLogs();return}}
-      picked?LOGS.sel.delete(entry.id):LOGS.sel.add(entry.id);LOGS.anchor=entry.id;LOGS.follow=false;syncFollow();renderLogs()};
-    const row=el('article',{class:'logs-row cat-'+cat+(expanded?' expanded':'')+(picked?' selected':''),'aria-selected':String(picked),onclick:e=>{
-      if(e.target.closest('button'))return;
-      if(e.ctrlKey||e.metaKey||e.shiftKey){e.preventDefault();pick(e);return}
-      if(getSelection().toString())return;
-      if(LOGS.sel.size){LOGS.sel.clear();LOGS.anchor=entry.id}
-      toggle()}},
-      el('span',{class:'logs-number'},el('button',{class:'logs-expand',type:'button',title:expanded?'Fold entry':'Expand entry','aria-expanded':String(expanded),onclick:toggle},icon('chev',12)),String(index+1).padStart(3,'0')),
-      el('time',{title:date.toLocaleString()},logTime.format(date)),
-      el('span',{class:'logs-level '+entry.level.toLowerCase()},entry.level),
-      el('span',{class:'logs-cat '+cat,title:'Source: '+entry.source},LOG_CAT_LABEL[cat]),
-      el('span',{class:'logs-message',title:entry.message},logMessage(preview)),
-      el('button',{class:'logs-row-copy',type:'button',title:picked&&LOGS.sel.size>1?`Copy ${LOGS.sel.size} selected lines`:'Copy line','aria-label':'Copy log line',onclick:e=>{e.stopPropagation();
-        picked&&LOGS.sel.size>1?copySelectedLogs():copyEntry(entry).then(()=>{const b=e.currentTarget||e.target.closest('button');if(b){b.classList.add('done');setTimeout(()=>b.classList.remove('done'),1100)}})}},icon('copy',13)));
-    rows.push(row);
-    if(expanded)rows.push(el('div',{class:'logs-detail'},
-      el('button',{class:'logs-copy-entry',type:'button',onclick:()=>copyEntry(entry)},'Copy entry'),
-      el('pre',{},entry.message)))
-  });
+  if(regexError){list.replaceChildren(el('div',{class:'logs-empty'},`Invalid regular expression: ${regexError}`));LOGS.view=null;return}
+  list.closest('.logs-table').style.setProperty('--idw',(logIdWidth()*8+26)+'px');   // # column grows with the scale
+  const wasTop=list.scrollTop,view={visible,tops:null};view.tops=logTops(visible);LOGS.view=view;
   const visIds=new Set(visible.map(x=>x.id));[...LOGS.sel].forEach(id=>{if(!visIds.has(id))LOGS.sel.delete(id)});paintLogSel();
-  list.replaceChildren(...(rows.length?rows:[el('div',{class:'logs-empty'},'No log entries match these filters.')]));
-  list.scrollTop=LOGS.follow?list.scrollHeight:keepTop}
+  const total=logTotal(view);
+  list.replaceChildren(el('div',{class:'logs-pad',style:`height:${total}px`}));       // gives the scroller its full height before the window is painted
+  list.scrollTop=LOGS.follow?total:wasTop;
+  paintLogWindow(true);
+  if(LOGS.follow)list.scrollTop=list.scrollHeight}
 function syncFollow(){const b=$('#logs-follow');b.classList.toggle('on',LOGS.follow);b.setAttribute('aria-pressed',String(LOGS.follow))}
 addEventListener('error',e=>desk.writeLog(`Renderer error: ${e.error&&e.error.stack||e.message}`));
 addEventListener('unhandledrejection',e=>{
@@ -2216,11 +2388,11 @@ addEventListener('unhandledrejection',e=>{
   desk.writeLog(`Renderer unhandled rejection: ${String(reason&&reason.stack||reason)}`)
 });
 async function loadLogs(){
-  if(LOGS.loading)return;
+  if(LOGS.loading){LOGS.again=true;return}
   LOGS.loading=true;
-  try{const result=await desk.readLogs(5000);LOGS.entries=result.entries;LOGS.truncated=!!result.truncated;renderLogs()}
+  try{const result=await desk.readLogs(LOGS.limit);LOGS.entries=numberLogs(result.entries.slice(-LOGS.limit));LOGS.truncated=!!result.truncated;LOGS.lastLoad=Date.now();renderLogs()}
   catch(e){$('#logs-status').textContent='Could not read logs';$('#logs-status').classList.add('has-errors');$('#logs-entries').replaceChildren(el('div',{class:'logs-empty'},e.message));toast('Could not read application logs: '+e.message)}
-  finally{LOGS.loading=false}}
+  finally{LOGS.loading=false;if(LOGS.again){LOGS.again=false;loadLogs()}}}
 function openLogs(){
   S.selected.clear();S.view='logs';LOGS.follow=true;syncFollow();render();loadLogs()}
 function formatLogs(entries,format){
@@ -2266,7 +2438,9 @@ $('#logs-pick').onclick=e=>{e.stopPropagation();setLogPick($('#logs-pick-pop').h
 document.addEventListener('mousedown',e=>{if(!$('#logs-pick-pop').hidden&&!e.target.closest('.logs-pick-wrap'))setLogPick(false)});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#logs-pick-pop').hidden)setLogPick(false)});
 $('#logs-range').onchange=e=>{LOGS.range=e.target.value;renderLogs()};
-$('#logs-limit').onchange=e=>{LOGS.limit=Number(e.target.value);renderLogs()};
+(()=>{const saved=Number(localStorage.getItem('sh_logs_limit'));if(LOG_SCALES.includes(saved)){LOGS.limit=saved;$('#logs-limit').value=String(saved)}})();
+$('#logs-limit').onchange=e=>{LOGS.limit=Number(e.target.value);try{localStorage.setItem('sh_logs_limit',String(LOGS.limit))}catch(x){}
+  LOGS.heights.clear();renderLogs();loadLogs()};   // ids re-pad to the new scale at once, then more history loads in
 $('#logs-search').oninput=e=>{LOGS.search=e.target.value;renderLogs()};
 $('#logs-follow').onclick=()=>{LOGS.follow=!LOGS.follow;syncFollow();if(LOGS.follow)loadLogs()};
 $('#logs-fold').onclick=()=>{LOGS.expanded.clear();renderLogs()};
@@ -2276,6 +2450,7 @@ const selectedLogs=()=>LOGS.entries.filter(x=>LOGS.sel.has(x.id));
 async function copySelectedLogs(){const list=selectedLogs();if(!list.length)return;
   try{await desk.clipWrite({text:formatLogs(list,'log')});toast(`${list.length} log line${list.length===1?'':'s'} copied`,true)}catch(e){toast('Could not copy logs: '+e.message)}}
 function paintLogSel(){const bar=$('#logs-selbar');if(!bar)return;const n=LOGS.sel.size;bar.hidden=!n;
+  const hc=$('#logs-checkall');if(hc){const tot=LOGS.view?LOGS.view.visible.length:0;hc.checked=!!n&&n>=tot&&tot>0;hc.indeterminate=!!n&&n<tot;document.querySelector('.logs-table').classList.toggle('has-sel',!!n)}
   if(n)bar.replaceChildren(el('b',{},`${n} line${n===1?'':'s'} selected`),
     el('button',{type:'button',class:'pri',onclick:copySelectedLogs},icon('copy',13),'Copy'),
     el('button',{type:'button',onclick:()=>{LOGS.sel=new Set(visibleLogs().map(x=>x.id));renderLogs()}},'Select all'),
@@ -2284,6 +2459,7 @@ document.addEventListener('keydown',e=>{
   if(S.view!=='logs'||e.target.closest&&e.target.closest('input,textarea,select,dialog'))return;
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='c'&&LOGS.sel.size&&!getSelection().toString()){e.preventDefault();copySelectedLogs()}
   else if(e.key==='Escape'&&LOGS.sel.size&&$('#logs-menu').hidden&&$('#logs-pick-pop').hidden){LOGS.sel.clear();renderLogs()}});
+$('#logs-checkall').onclick=e=>{e.preventDefault();const v=visibleLogs();LOGS.follow=false;syncFollow();LOGS.sel=(LOGS.sel.size&&LOGS.sel.size>=v.length)?new Set():new Set(v.map(x=>x.id));renderLogs()};
 const copyVisibleLogs=async()=>{setLogsMenu(false);try{await desk.clipWrite({text:formatVisibleLogs('log')});toast('Visible logs copied',true)}catch(e){toast('Could not copy logs: '+e.message)}};
 $('#logs-copy').onclick=copyVisibleLogs;$('#logs-copy2').onclick=copyVisibleLogs;
 document.querySelectorAll('[data-log-export]').forEach(button=>button.onclick=()=>{
@@ -2303,7 +2479,7 @@ const clearLogs=async()=>{
   try{const result=await desk.clearLogs();LOGS.entries=[];LOGS.truncated=false;renderLogs();toast(`Cleared ${result.removed} log file${result.removed===1?'':'s'}`,true)}
   catch(e){toast('Could not clear logs: '+e.message)}};
 $('#logs-clear').onclick=clearLogs;$('#logs-trash').onclick=clearLogs;
-setInterval(()=>{if(S.view==='logs'&&LOGS.follow)loadLogs()},2000);
+setInterval(()=>{if(S.view==='logs'&&LOGS.follow&&Date.now()-LOGS.lastLoad>=(LOGS.limit>10000?15000:1900))loadLogs()},2000);   // big scales poll gently
 
 /* ---------- Sync button, settings, keys ---------- */
 $('#syncdock').onclick=async()=>{

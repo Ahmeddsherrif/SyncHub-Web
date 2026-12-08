@@ -95,7 +95,7 @@
       store(c); return view();
     },
     openStartupFolder: async () => { throw new Error('Available in the desktop app only.'); },
-    readLogs: async (limit) => ({ entries: logs().slice(-(limit || 500)), truncated: false }),
+    readLogs: async (limit) => { const all = logs(), n = limit || 500; return { entries: all.slice(-n), truncated: all.length > n, count: all.length }; },
     clearLogs: async () => { localStorage.removeItem(LOGKEY); return true; },
     openLogFolder: async () => { throw new Error('Available in the desktop app only.'); },
     writeLog: (m) => log(m, 'ERROR', 'ui'),

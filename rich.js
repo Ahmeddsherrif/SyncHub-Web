@@ -78,11 +78,11 @@ function isRich(html){   // true for formatted content (Teams, Outlook, web page
 const isMulti=t=>/\n/.test(t.trim())||/\t| {3,}/.test(t);
 
 /* ---------- highlighted editor: transparent textarea on top of a coloured copy of the text ---------- */
-function hlEditor(value,{onInput,onSave,highlightText=highlight,lineNumbers=false}={}){
+function hlEditor(value,{onInput,onSave,highlightText=highlight,lineNumbers=false,fit=false}={}){
   const pre=el('pre',{class:'hl','aria-hidden':'true'}),ta=el('textarea',{class:'hlta',wrap:'off',spellcheck:'false'});
   const gutter=lineNumbers?el('div',{class:'hl-gutter','aria-hidden':'true'}):null;
   const layer=lineNumbers?el('div',{class:'hllayer'},pre,ta):null;
-  const root=el('div',{class:'hlbox'+(lineNumbers?' numbered':'')},...(lineNumbers?[gutter,layer]:[pre,ta]));
+  const root=el('div',{class:'hlbox'+(lineNumbers?' numbered':'')+(fit?' fit':'')},...(lineNumbers?[gutter,layer]:[pre,ta]));
   const paint=()=>{
     pre.replaceChildren(...highlightText(ta.value+'\n'));
     if(gutter)gutter.textContent=ta.value.split('\n').map((_,i)=>String(i+1)).join('\n');
