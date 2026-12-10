@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; script-src 'self'">
+<title>Preview</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;500;600;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+
+<link rel="stylesheet" href="style.css">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;user-select:none;background:transparent!important}
+body{display:grid!important;place-items:center;background:transparent!important}
+/* no CSS fades here: the window itself is revealed only after the card has painted, so nothing flickers */
+#bg{position:fixed;inset:-40px;background:rgba(0,0,0,.5) center/cover no-repeat;filter:blur(22px) brightness(.55) saturate(1.1)}
+#dim{position:fixed;inset:0;background:rgba(5,8,14,.42)}
+#pk{position:relative}
+</style></head>
+<body><div id="bg"></div><div id="dim"></div><div id="pk" class="pv-stage hover"></div><script src="preview-card.js"></script><script src="preview.js"></script></body></html>

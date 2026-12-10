@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="web">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -19,10 +19,11 @@
       <label class="search"><span data-ic="search"></span><input type="search" id="q" placeholder="Search" aria-label="Search" title='Search terms or use hub:"Hub name", type:snippet, lang:python, label:work, is:pinned'><kbd>/</kbd></label>
       <button id="saved-searches" class="search-tools" type="button" aria-label="Saved searches" title="Saved searches">Saved</button>
     </div>
-    <button class="syncdock idle" id="syncdock" aria-label="Sync now"><span data-ic="sync" data-size="17"></span><span class="synctxt" id="synctxt"></span></button>
+    <button class="syncdock idle" id="syncdock" aria-label="Sync now"><span class="livechip off" id="livechip" hidden><i class="ldot"></i><b id="livetxt">Not live</b></span><span class="lsep" id="livesep" hidden></span><span data-ic="sync" data-size="17"></span><span class="synctxt" id="synctxt"></span></button>
   </header>
   <div class="toolbar" id="toolbar">
     <div class="seg" id="chips"></div>
+    <button class="tb-more" id="tb-more" type="button" aria-label="Filters and view options" aria-expanded="false" aria-controls="toolbar" title="Filters, view and sort"><span data-ic="sliders" data-size="17"></span></button>
     <div class="tools tg" id="tg-filter" role="group" aria-label="Quick filters"><span class="tg-label">Filter</span></div>
     <span class="sp"></span>
     <div class="tools tg" id="tg-view" role="group" aria-label="View options"><span class="tg-label">View</span>
@@ -65,6 +66,7 @@
           <div class="logs-title"><span class="logs-dot" id="logs-dot"></span><b>Activity log</b><small id="logs-status">Loading…</small></div>
           <div class="logs-levels" role="group" aria-label="Filter by severity">
             <button type="button" class="on" data-log-level="all"><i class="d all"></i>All</button>
+            <button type="button" data-log-level="DEBUG"><i class="d debug"></i>Debug</button>
             <button type="button" data-log-level="INFO"><i class="d info"></i>Info</button>
             <button type="button" data-log-level="WARN"><i class="d warn"></i>Warnings</button>
             <button type="button" data-log-level="ERROR"><i class="d error"></i>Errors</button>
@@ -118,7 +120,7 @@
             <button id="logs-fullscreen" class="logs-action" type="button"><span data-ic="expand" data-size="15"></span><span id="logs-fs-label">Full screen</span></button>
             <h4>Logging</h4>
             <button id="logs-wizard2" class="logs-action" type="button"><span data-ic="wand" data-size="15"></span>Logging settings…</button>
-            <button id="logs-folder" class="logs-action" type="button"><span data-ic="folder" data-size="15"></span>Open log folder</button>
+            <button id="logs-folder" data-desktop class="logs-action" type="button"><span data-ic="folder" data-size="15"></span>Open log folder</button>
           </section>
           <button id="logs-clear" class="logs-clear" type="button"><span data-ic="trash" data-size="15"></span>Clear log</button>
         </div>
@@ -130,8 +132,8 @@
         <input id="snippet-comment" class="snippet-comment" type="text" maxlength="120" placeholder="Optional comment or label for this snippet" aria-label="Snippet comment or label">
         <div class="row">
           <input type="file" id="file" multiple hidden>
-          <button id="pasteclip"><span data-ic="paste"></span>Paste clipboard</button>
-          <button id="up"><span data-ic="upload"></span>Upload</button>
+          <button id="pasteclip" title="Paste clipboard" aria-label="Paste clipboard"><span data-ic="paste"></span><span class="lbl">Paste clipboard</span></button>
+          <button id="up" title="Upload files" aria-label="Upload files"><span data-ic="upload"></span><span class="lbl">Upload</span></button>
           <span class="sp"></span>
           <span id="composer-language" class="composer-language" aria-live="polite"></span>
           <label class="composer-enter-toggle" title="Press Enter to send. Shift+Enter adds a new line.">
@@ -151,6 +153,24 @@
 <div class="drop"><div><span data-ic="upload" data-size="34"></span><span id="drop-label">Drop to upload</span></div></div>
 <div class="toast" id="toast"></div>
 
+<dialog id="pair-dialog" class="pair-dialog" data-desktop aria-labelledby="pair-t">
+  <h2 id="pair-t">Add a synced folder</h2>
+  <p class="hint">Upload a folder from this computer, or download a folder that is already in Drive › Sync Hub. Either way it stays in sync both ways.</p>
+  <div class="pair-modes">
+    <button type="button" id="pair-up" class="pair-mode"><b>⬆ Upload a folder</b><small>Pick a folder on this computer and send it to Drive</small></button>
+    <button type="button" id="pair-down" class="pair-mode"><b>⬇ Download a folder</b><small>Pick a folder from Drive and choose where to save it</small></button>
+  </div>
+  <div class="row end"><button type="button" id="pair-x">Cancel</button></div>
+</dialog>
+<dialog id="dpick" class="dpick" data-desktop aria-labelledby="dpick-t">
+  <div class="dpick-head"><b id="dpick-t">Choose a Drive folder to download</b><button type="button" id="dpick-x" class="dpick-close" aria-label="Close">✕</button></div>
+  <div class="dbar dpick-bar"><div class="crumbs" id="dpick-path" aria-label="Current Drive location"></div><input id="dpick-q" type="search" placeholder="Search this folder" autocomplete="off" aria-label="Search this folder"><button type="button" id="dpick-refresh" title="Refresh" aria-label="Refresh">⟳</button></div>
+  <div class="dpick-body" id="dpick-list" tabindex="0"></div>
+  <div class="dpick-foot">
+    <label for="dpick-sel">Folder:</label><input id="dpick-sel" readonly>
+    <button type="button" id="dpick-ok" class="pri" disabled>Select Folder</button><button type="button" id="dpick-cancel">Cancel</button>
+  </div>
+</dialog>
 <dialog id="ask">
   <h2 id="ask-t"></h2>
   <p class="hint" id="ask-m"></p>
@@ -205,8 +225,8 @@
     <nav class="sd-nav" id="sdnav">
       <h2>Settings</h2>
       <button data-tab="conn" class="on"><span data-ic="link"></span>Connection</button>
-      <button data-tab="start"><span data-ic="power"></span>Startup &amp; tray</button>
-      <button data-tab="explorer"><span data-ic="fsync"></span>Explorer</button>
+      <button data-tab="start" data-desktop><span data-ic="power"></span>Startup &amp; tray</button>
+      <button data-tab="explorer" data-desktop><span data-ic="fsync"></span>Explorer</button>
       <button data-tab="storage"><span data-ic="file"></span>Storage &amp; logs</button>
       <button data-tab="keys"><span data-ic="keys"></span>Shortcuts</button>
     </nav>
@@ -215,15 +235,22 @@
         <div class="sd-h"><h3>Connection</h3><p>Sync Hub stores everything in your own Google Drive through an Apps Script web app. Your credentials are encrypted for this Windows account and never reach the page.</p></div>
         <div class="sd-status" id="sdstatus"><span class="pulse-dot"></span><span id="sdstatus-t"></span></div>
         <div class="sd-card">
-          <div class="sd-field"><label class="fld" for="url">Web app URL</label><input id="url" placeholder="https://script.google.com/macros/s/…/exec"></div>
-          <div class="sd-field"><label class="fld" for="pw">Passcode</label><div class="pw-wrap"><input id="pw" type="password" autocomplete="off"><button id="pw-toggle" class="pw-toggle" type="button" aria-label="Show passcode" aria-pressed="false" title="Show passcode" data-ic="eye"></button></div></div>
+          <div class="sd-field"><label class="fld" for="url">Web app link</label><input id="url" placeholder="https://script.google.com/macros/s/…/exec"></div>
+          <div class="sd-field"><label class="fld" for="pw">Web app password</label><div class="pw-wrap"><input id="pw" type="password" autocomplete="off"><button id="pw-toggle" class="pw-toggle" type="button" aria-label="Show passcode" aria-pressed="false" title="Show passcode" data-ic="eye"></button></div></div>
+        </div>
+        <div class="sd-group">Realtime database (optional)</div>
+        <div class="sd-card">
+          <div class="sd-field"><label class="fld" for="rturl">Realtime database link</label><input id="rturl" placeholder="https://your-project-default-rtdb.firebaseio.com" autocomplete="off" spellcheck="false"></div>
+          <div class="sd-field"><label class="fld" for="rtsecret">Realtime database password</label><input id="rtsecret" type="password" autocomplete="off" placeholder="Choose any password"></div>
+          <label class="sw"><span><b>Same as web app password</b><small>Use the web app password for the realtime database too</small></span><input type="checkbox" id="rtsame"><i></i></label>
+          <div class="sd-row"><span><b id="rtstatus-t">Not set up</b><small>Makes snippets and folders update on every device within a second. In Firebase, add a node named <b>channel</b> whose value is this password. Leave the link empty to turn it off.</small></span></div>
         </div>
         <div class="sd-card danger">
           <div class="sd-row"><span><b>Forget credentials</b><small>Removes the saved URL and passcode from this computer</small></span><button id="dforget" class="ghostdanger">Forget</button></div>
         </div>
       </section>
 
-      <section class="sd-pane" data-pane="start">
+      <section class="sd-pane" data-pane="start" data-desktop>
         <div class="sd-h"><h3>Startup &amp; tray</h3><p>Choose how Sync Hub starts and what the window buttons do.</p></div>
         <div class="sd-group">Startup</div>
         <div class="sd-card">
@@ -235,10 +262,13 @@
         <div class="sd-card">
           <label class="sw"><span><b>Minimize to tray</b><small>The minimize button hides the window</small></span><input type="checkbox" id="o_mtray"><i></i></label>
           <label class="sw"><span><b>Close to tray</b><small>The close button keeps Sync Hub running</small></span><input type="checkbox" id="o_ctray"><i></i></label>
+          <label class="sw"><span><b>Tray icon opens Quick Add</b><small>Click the tray icon for a small paste popup. Open the full app from the popup’s expand button or the tray’s right-click menu</small></span><input type="checkbox" id="o_quick"><i></i></label>
+          <div class="sw keyrow"><span><b>Quick Add shortcut</b><small id="o_qkey_hint">Press this anywhere to open or close Quick Add. Click the box and press your keys. Backspace clears it</small></span><input type="text" id="o_qkey" class="keycap" readonly placeholder="Off" aria-label="Quick Add keyboard shortcut"><button type="button" id="o_qkey_reset" class="keyreset" title="Reset to Ctrl+Shift+Space">Reset</button></div>
+          <label class="sw"><span><b>Keep tray icon visible</b><small>Shows the icon on the taskbar instead of hiding it behind the ^ arrow (Windows 11). <a href="#" id="o_tbset">Taskbar settings</a></small></span><input type="checkbox" id="o_trayshow"><i></i></label>
         </div>
       </section>
 
-      <section class="sd-pane" data-pane="explorer">
+      <section class="sd-pane" data-pane="explorer" data-desktop>
         <div class="sd-h"><h3>Windows Explorer</h3><p>Sync any folder with Drive straight from Explorer.</p></div>
         <div class="sd-card">
           <label class="sw"><span><b>Right-click menu entry</b><small>Adds “Sync this folder with Sync Hub” to folders</small></span><input type="checkbox" id="o_ctx"><i></i></label>
@@ -292,6 +322,13 @@
 <script src="rich.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/markdown-it@14.1.0/dist/markdown-it.min.js"></script>
 <script src="extras.js"></script>
+<script src="preview-card.js"></script>
+<script src="table.js"></script>
 <script src="app.js"></script>
+<script src="archive.js"></script>
+<script src="drive.js"></script>
+<script src="folders.js"></script>
+<script src="logs.js"></script>
+<script src="boot.js"></script>
 </body>
 </html>

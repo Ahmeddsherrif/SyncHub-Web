@@ -1,3 +1,4 @@
+document.documentElement.classList.add('web');   // hides every [data-desktop] element (see style.css)
 // Browser (GitHub Pages) implementation of the `window.desk` API that preload.js provides in Electron.
 // Same UI code, different bridge. Folder sync, tray and startup options are desktop-only.
 (function () {
@@ -81,10 +82,28 @@
     else if (o && typeof o.text === 'string') await navigator.clipboard.writeText(o.text);
     return true;
   }
+  // Realtime push: EventSource streams one tiny Firebase path ({v,t}); any change makes the page fetch fresh data at once.
+  let es = null, sigCb = null, stateCb = null, rtTimer = null;
+  const rtStop = () => { clearTimeout(rtTimer); if (es) { es.close(); es = null; } if (stateCb) stateCb(false); };
+  async function rtStart() {
+    rtStop();
+    if (!sigCb || !load().url) return;
+    const T = (m) => log('[Realtime] ' + m, 'DEBUG', 'realtime');
+    T('rtStart: requesting rtinfo');
+    const i = await call({ action: 'rtinfo' });
+    T(`rtinfo: url=${i && i.url || '(none)'} key=${i && i.key ? 'yes' : 'MISSING'} error=${i && i.error || '(none)'}`);
+    if (!i || !i.url || !i.key) { rtTimer = setTimeout(rtStart, i && i.error ? 60000 : 600000); return; }
+    es = new EventSource(i.url.replace(/\/+$/, '') + '/sig/' + i.key + '.json');
+    T('EventSource created for ' + i.url.replace(/\/+$/, '') + '/sig/<key>.json');
+    es.onopen = () => { T('EventSource open (HTTP 200)'); stateCb && stateCb(true); };
+    es.onerror = () => { T('EventSource error, readyState=' + (es && es.readyState) + ' (0=connecting/retrying, 2=closed); likely bad URL, rules denied (401/403), CORS or network'); stateCb && stateCb(false); };   // the browser reconnects by itself
+    const h = (e) => { T('event ' + e.type + ': ' + String(e.data).slice(0, 200)); try { const m = JSON.parse(e.data); let v; if (m.path === '/' && m.data && m.data.v !== undefined) v = m.data.v; else if (m.path === '/v') v = m.data; if (v !== undefined && sigCb) sigCb(v); } catch (x) {} };
+    es.addEventListener('put', h); es.addEventListener('patch', h);
+  }
   const desktopOnly = { error: 'Folder sync is only available in the desktop app.' };
   window.desk = {
     isWeb: true, call, preview, clipRead, clipWrite,
-    onAction() {}, setTrayStatus() {},
+    onAction() {}, setTrayStatus() {}, quickHubs() {}, onQuickCopy() {}, onQuickPreview() {}, quickPeekData() {}, quickPreviewData() {}, onQuickDel() {}, onQuickUndo() {}, quickStatus() {}, openTaskbarSettings() {}, onQuickAdd() {}, onQuickExpand() {},
     getSettings: async () => view(),
     saveSettings: async (s) => {
       const c = load();
@@ -92,14 +111,15 @@
       else { if (typeof s.url === 'string') c.url = s.url; if (s.pw) c.pw = s.pw; }
       if (typeof s.enter_to_save === 'boolean') c.enter_to_save = s.enter_to_save;
       if (s.log_retention_days !== undefined) c.log_retention_days = s.log_retention_days;
-      store(c); return view();
+      store(c); rtStart(); return view();
     },
     openStartupFolder: async () => { throw new Error('Available in the desktop app only.'); },
     readLogs: async (limit) => { const all = logs(), n = limit || 500; return { entries: all.slice(-n), truncated: all.length > n, count: all.length }; },
     clearLogs: async () => { localStorage.removeItem(LOGKEY); return true; },
     openLogFolder: async () => { throw new Error('Available in the desktop app only.'); },
     writeLog: (m) => log(m, 'ERROR', 'ui'),
-    sync: { list: async () => [], add: async () => desktopOnly, now: async () => null, pause: async () => null, remove: async () => null, open: async () => null },
+    sync: { list: async () => [], add: async () => desktopOnly, pick: async () => null, addAs: async () => desktopOnly, now: async () => null, pause: async () => null, remove: async () => null, open: async () => null },
+    onSignal(fn) { sigCb = fn; rtStart(); }, rtRestart: async () => rtStart(), onRealtime(fn) { stateCb = fn; },
     onSync() {}, onGoto() {}, onSyncError() {}, onOpenSettings() {},
   };
 })();

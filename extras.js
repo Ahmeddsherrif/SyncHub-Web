@@ -276,22 +276,45 @@ async function walkEntry(entry, path, out) {
   if (entry.isFile) await new Promise(r => entry.file(f => { out.push({ path, file: f }); r(); }, r));
   else if (entry.isDirectory) for (const c of await readAllEntries(entry)) await walkEntry(c, [...path, entry.name], out);
 }
-async function dropEntries(dt) {
+/* Every dropped folder is zipped first (Folder.zip keeps its inner structure), then uploaded like any other file. */
+async function zipFolderFiles(name, files) {   // files: [{ path: 'sub/dir/file.txt', bytes: Uint8Array }]
+  const entries = files.map(f => ({ name: name + '/' + f.path.split('/').map(zipSegment).join('/'), bytes: f.bytes }));
+  if (!entries.length) entries.push({ name: name + '/', bytes: new Uint8Array(0), directory: true });
+  const blob = buildZip(entries);
+  return new File([blob], zipSegment(name) + '.zip', { type: 'application/zip' });
+}
+/* Single entry point for every file drop in the app: plain files pass through, each folder becomes Folder.zip. */
+async function droppedFiles(dt) {
   const entries = [...(dt.items || [])].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);   // must be read before any await
   const plain = [...dt.files];
-  if (!entries.length || !entries.some(e => e.isDirectory)) return uploadFiles(plain);
-  const out = []; for (const e of entries) await walkEntry(e, [], out);
-  if (S.view !== 'drive') return uploadFiles(out.map(x => x.file));   // hubs have no folders: flatten
-  const made = new Map([['', D.id || D.rootId || '']]);
-  const ensure = async parts => {
-    const key = parts.join('/'); if (made.has(key)) return made.get(key);
-    const parent = await ensure(parts.slice(0, -1)), name = parts[parts.length - 1];
-    const d = await api('dmkdir', { cur: parent, name }), f = (d.folders || []).find(x => x.name === name);
-    if (!f) throw new Error('Could not create folder ' + name);
-    made.set(key, f.id); return f.id;
-  };
-  try { for (const x of out) UP.add({ file: x.file, name: x.file.name, kind: 'folder', parent: await ensure(x.path) }); }
-  catch (e) { toast(e.message); }
+  if (!entries.length || !entries.some(e => e.isDirectory)) return plain;
+  const files = [];
+  for (const e of entries) {
+    if (e.isFile) { const one = []; await walkEntry(e, [], one); files.push(...one.map(x => x.file)); continue; }
+    toast(`Zipping “${e.name}”…`);
+    const out = []; await walkEntry(e, [], out);
+    const list = [];
+    for (const x of out) list.push({ path: [...x.path.slice(1), x.file.name].join('/'), bytes: new Uint8Array(await x.file.arrayBuffer()) });
+    try { files.push(await zipFolderFiles(e.name, list)); } catch (err) { toast(err.message); }
+  }
+  return files;
+}
+async function dropEntries(dt, cat) {
+  const files = await droppedFiles(dt);
+  if (files.length) uploadFiles(files, cat);
+}
+/* Quick Add popup drops arrive from the main process as plain bytes. */
+async function quickFiles(o) {
+  const files = [];
+  for (const it of (o && o.items) || []) {
+    if (it.kind === 'folder') { try { files.push(await zipFolderFiles(it.name, it.files || [])); } catch (err) { toast(err.message); } }
+    else files.push(new File([it.bytes], it.name, { type: it.type || '' }));
+  }
+  if (!files.length) return;
+  const cat = S.cats.includes(o.cat) ? o.cat : catNow();
+  const prevView = S.view; S.view = 'hub';   // popup uploads always go to a hub, even if the window is on Drive
+  try { await uploadFiles(files, cat); } finally { S.view = prevView; }
+  toast(`Uploading ${files.length} item${files.length === 1 ? '' : 's'} to ${cat}`, true);
 }
 addEventListener('dragenter', () => {
   const lab = document.getElementById('drop-label'); if (!lab) return;
@@ -396,7 +419,7 @@ addEventListener('keydown', e => {
   else if (e.key === 'Home') { e.preventDefault(); go(0); }
   else if (e.key === 'End') { e.preventDefault(); go(items.length - 1); }
   else if (e.key === 'Enter') { e.preventDefault(); click('.bar .ib.acc'); }
-  else if (e.key === ' ') { e.preventDefault(); click('.bar .ib[title="Preview"],.bar .ib[title="Expand"],.bar .ib[title="Edit"],.bar .ib[title="Download"]'); }
+  else if (e.key === ' ') { e.preventDefault(); click('.bar .ib[title="Expand"],.bar .ib[title="Open"],.bar .ib[title="Edit"],.bar .ib[title="Download"]'); }
   else if (e.key.toLowerCase() === 'x') { e.preventDefault(); click('.item-select input'); }
   else if (e.key === 'Delete') { e.preventDefault(); click('.bar .ib.del'); }
 });
