@@ -252,13 +252,14 @@ function largePreviewState(file, body) {
 /* ---------- Bulk actions ---------- */
 function bulkSoftDel(ids) {
   const removed = S.items.filter(it => ids.includes(it.id));
-  S.items = S.items.filter(it => !ids.includes(it.id)); S.selected.clear(); S.hold++; render();
+  S.items = S.items.filter(it => !ids.includes(it.id)); S.selected.clear(); S.hold++;
+  S.trash = [...removed.map(r => ({ ...r, deletedAt: Date.now(), optimistic: true })), ...S.trash.filter(x => !ids.includes(x.id))]; render();
   const t = $('#toast'); let tm, fin = false;
   const done = () => { if (fin) return; fin = true; t.classList.remove('show'); t.style.pointerEvents = ''; S.hold--; };
   clearTimeout(toast.t);
-  t.replaceChildren(`Moved ${ids.length} item${ids.length === 1 ? '' : 's'} to Trash`, el('button', { onclick: () => { clearTimeout(tm); done(); removed.forEach(r => { if (!S.items.some(i => i.id === r.id)) S.items.push(r); }); render(); } }, 'Undo'));
+  t.replaceChildren(`Moved ${ids.length} item${ids.length === 1 ? '' : 's'} to Trash`, el('button', { onclick: () => { clearTimeout(tm); done(); S.trash = S.trash.filter(x => !ids.includes(x.id)); removed.forEach(r => { if (!S.items.some(i => i.id === r.id)) S.items.push(r); }); render(); } }, 'Undo'));
   t.classList.add('show'); t.style.pointerEvents = 'auto';
-  tm = setTimeout(async () => { done(); await mutate('bulkdel', { ids }); }, 6000);
+  tm = setTimeout(async () => { done(); if (!(await mutate('bulkdel', { ids }))) { S.trash = S.trash.filter(x => !ids.includes(x.id)); render(); } }, 6000);
 }
 function bulkCopy(ids) {
   const text = S.items.filter(it => ids.includes(it.id) && (it.type === 'text' || it.type === 'rich')).map(it => it.text || '').join('\n\n');
@@ -329,7 +330,7 @@ const lazyIO = 'IntersectionObserver' in window ? new IntersectionObserver(es =>
 function lazyImg(im, go) { if (!lazyIO) return go(); im._go = go; lazyIO.observe(im); }
 
 /* ---------- Display modes ---------- */
-const DISP = { list: localStorage.getItem('sh_list') === '1', hc: localStorage.getItem('sh_hc') === '1' };
+const DISP = { list: false, hc: localStorage.getItem('sh_hc') === '1' };
 function applyDisplay() { document.body.classList.toggle('listview', DISP.list); document.body.classList.toggle('hc', DISP.hc); }
 function toggleList() { DISP.list = !DISP.list; localStorage.setItem('sh_list', DISP.list ? '1' : '0'); afterRender(); }
 function toggleHC() { DISP.hc = !DISP.hc; localStorage.setItem('sh_hc', DISP.hc ? '1' : '0'); afterRender(); }
@@ -341,11 +342,8 @@ function toggleToken(tok) {
 }
 function EXTRA_CMDS() {
   return [
-    { name: 'Toggle list view', run: toggleList },
     { name: 'Toggle high contrast', run: toggleHC },
     { name: S.allHubs ? 'Search only this hub' : 'Search all hubs', run: toggleAllHubs },
-    { name: 'Show only pinned items', run: () => toggleToken('is:pinned') },
-    { name: 'Show items from the last 7 days', run: () => toggleToken('date:7d') },
     { name: 'New hub', run: () => newHub() },
     { name: 'Open sync activity', run: () => { S.view = 'activity'; render(); } },
   ];
@@ -425,8 +423,7 @@ addEventListener('keydown', e => {
 });
 
 addEventListener('DOMContentLoaded', () => {
-  const r0 = window.render;   // run afterRender after every render, however app.js triggers it
-  if (typeof r0 === 'function') window.render = function () { const out = r0.apply(this, arguments); try { afterRender(); } catch (e) { console.error(e); } return out; };
+  onRender('extras', afterRender);   // runs after every render, however app.js triggers it
   afterRender();
   setTimeout(() => { if (SET && SET.connected) UP.resumeWaiting(); }, 3000);
 });

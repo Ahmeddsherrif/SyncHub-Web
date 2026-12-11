@@ -12,26 +12,24 @@
 <aside id="side"></aside>
 <main>
   <header>
+    <button class="iconbtn m-back" id="m-back" type="button" aria-label="Back to chats"><span data-ic="back" data-size="22"></span></button>
+    <span class="m-av" id="m-av" aria-hidden="true"></span>
     <div class="ptitle"><h1 id="ptitle">Hub</h1><p id="psub"></p></div>
     <span class="sp"></span>
     <div class="hacts" id="hacts"></div>
+    <button class="iconbtn m-search" id="m-search" type="button" aria-label="Search"><span data-ic="search" data-size="20"></span></button>
+    <button class="iconbtn hdr-dots" id="hdr-dots" type="button" aria-label="Menu" aria-haspopup="true" aria-expanded="false" title="Menu"><span data-ic="more" data-size="20"></span></button>
     <div class="searchbox" id="searchbox">
       <label class="search"><span data-ic="search"></span><input type="search" id="q" placeholder="Search" aria-label="Search" title='Search terms or use hub:"Hub name", type:snippet, lang:python, label:work, is:pinned'><kbd>/</kbd></label>
       <button id="saved-searches" class="search-tools" type="button" aria-label="Saved searches" title="Saved searches">Saved</button>
     </div>
     <button class="syncdock idle" id="syncdock" aria-label="Sync now"><span class="livechip off" id="livechip" hidden><i class="ldot"></i><b id="livetxt">Not live</b></span><span class="lsep" id="livesep" hidden></span><span data-ic="sync" data-size="17"></span><span class="synctxt" id="synctxt"></span></button>
+    <button class="iconbtn" id="info-btn" type="button" aria-label="Hub info and filters" aria-expanded="false" title="Hub info, search and filters"><span data-ic="panel" data-size="19"></span><i class="ib-dot" hidden></i></button>
   </header>
   <div class="toolbar" id="toolbar">
     <div class="seg" id="chips"></div>
-    <button class="tb-more" id="tb-more" type="button" aria-label="Filters and view options" aria-expanded="false" aria-controls="toolbar" title="Filters, view and sort"><span data-ic="sliders" data-size="17"></span></button>
-    <div class="tools tg" id="tg-filter" role="group" aria-label="Quick filters"><span class="tg-label">Filter</span></div>
+    <button class="tb-more" id="tb-more" type="button" aria-label="Options" aria-expanded="false" aria-controls="toolbar" title="Options"><span data-ic="sliders" data-size="17"></span></button>
     <span class="sp"></span>
-    <div class="tools tg" id="tg-view" role="group" aria-label="View options"><span class="tg-label">View</span>
-      <button id="fold-all" class="select-visible tool" type="button" title="Fold all snippets to one row" aria-label="Fold all"><span data-ic="fold" data-size="15"></span></button>
-      <button id="unfold-all" class="select-visible tool" type="button" title="Unfold all snippets" aria-label="Unfold all"><span data-ic="unfold" data-size="15"></span></button>
-    </div>
-    <label class="sel" title="Group by"><span data-ic="group" data-size="15"></span><select id="grp" aria-label="Group by"><option value="date">Group: Date</option><option value="type">Group: Type</option><option value="none">No grouping</option></select></label>
-    <label class="sel" title="Sort by"><span data-ic="sort" data-size="15"></span><select id="srt" aria-label="Sort by"><option value="new">Sort: Newest first</option><option value="old">Sort: Oldest first</option><option value="az">Sort: A to Z</option><option value="za">Sort: Z to A</option></select></label>
     <div class="tools tg" id="tg-data" role="group" aria-label="Selection and data"><span class="tg-label">Data</span>
       <button id="select-visible" class="select-visible tool" type="button">Select visible</button>
       <button id="hub-export" class="select-visible tool" type="button" title="Export this hub as a ZIP" aria-label="Export ZIP"><span data-ic="dl" data-size="15"></span></button>
@@ -43,8 +41,8 @@
     <div class="seg" id="trash-chips" role="group" aria-label="Filter trash by type"></div>
     <span class="sp"></span>
     <div class="tools tg" role="group" aria-label="View options"><span class="tg-label">View</span>
-      <button id="trash-fold-all" class="select-visible tool" type="button" title="Fold all items to one row" aria-label="Fold all"><span data-ic="fold" data-size="15"></span><span>Fold all</span></button>
-      <button id="trash-unfold-all" class="select-visible tool" type="button" title="Unfold all items" aria-label="Unfold all"><span data-ic="unfold" data-size="15"></span><span>Unfold all</span></button>
+      <button id="trash-fold-all" class="select-visible tool" type="button" title="Fold all items to one row" aria-label="Fold all"><span data-ic="fold" data-size="15"></span><span>Fold</span></button>
+      <button id="trash-unfold-all" class="select-visible tool" type="button" title="Unfold all items" aria-label="Unfold all"><span data-ic="unfold" data-size="15"></span><span>Unfold</span></button>
     </div>
     <label class="sel" title="Group trash by"><span data-ic="group" data-size="15"></span><select id="trash-group" aria-label="Group trash by">
       <option value="date">Group: Deleted date</option><option value="hub">Group: Hub</option><option value="type">Group: Type</option><option value="none">No grouping</option>
@@ -53,11 +51,12 @@
       <option value="new">Sort: Newest deleted</option><option value="old">Sort: Oldest deleted</option><option value="az">Sort: Name A to Z</option><option value="za">Sort: Name Z to A</option>
     </select></label>
     <button id="trash-purge-selected" class="trash-purge-selected" type="button" disabled><span data-ic="trash" data-size="14"></span><span id="trash-purge-selected-label">Delete selected</span></button>
-    <button id="trash-purge-all" class="danger" type="button"><span data-ic="trash" data-size="14"></span>Delete all permanently</button>
+    <button id="trash-purge-all" class="danger" type="button"><span data-ic="trash" data-size="14"></span>Empty trash</button>
   </div>
   <div class="scroll">
     <div id="folders" hidden></div>
     <div id="drive" hidden></div>
+    <div id="trash-progress" class="trash-progress" role="status" hidden><span class="tp-spin"></span><span class="tp-text"></span><span class="tp-bar"><i></i></span></div>
     <div id="trash" hidden></div>
     <div id="activity" class="activity-page" hidden></div>
     <div id="logs" class="logs-page" hidden>
@@ -127,6 +126,8 @@
       </div>
     </div>
     <div id="hub">
+      <div id="bulkbar" class="bulkbar" hidden></div>
+      <div id="grid" class="feed"></div>
       <div class="composer">
         <textarea id="txt" placeholder="Type here, or just press Ctrl+V anywhere to save what's on your clipboard instantly."></textarea>
         <input id="snippet-comment" class="snippet-comment" type="text" maxlength="120" placeholder="Optional comment or label for this snippet" aria-label="Snippet comment or label">
@@ -145,30 +146,20 @@
           <button class="pri" id="save">Save</button>
         </div>
       </div>
-      <div id="bulkbar" class="bulkbar" hidden></div>
-      <div id="grid" class="feed"></div>
     </div>
   </div>
 </main>
+<aside id="info" aria-label="Hub info" aria-hidden="true"></aside>
 <div class="drop"><div><span data-ic="upload" data-size="34"></span><span id="drop-label">Drop to upload</span></div></div>
 <div class="toast" id="toast"></div>
 
-<dialog id="pair-dialog" class="pair-dialog" data-desktop aria-labelledby="pair-t">
-  <h2 id="pair-t">Add a synced folder</h2>
-  <p class="hint">Upload a folder from this computer, or download a folder that is already in Drive › Sync Hub. Either way it stays in sync both ways.</p>
-  <div class="pair-modes">
-    <button type="button" id="pair-up" class="pair-mode"><b>⬆ Upload a folder</b><small>Pick a folder on this computer and send it to Drive</small></button>
-    <button type="button" id="pair-down" class="pair-mode"><b>⬇ Download a folder</b><small>Pick a folder from Drive and choose where to save it</small></button>
-  </div>
-  <div class="row end"><button type="button" id="pair-x">Cancel</button></div>
-</dialog>
 <dialog id="dpick" class="dpick" data-desktop aria-labelledby="dpick-t">
-  <div class="dpick-head"><b id="dpick-t">Choose a Drive folder to download</b><button type="button" id="dpick-x" class="dpick-close" aria-label="Close">✕</button></div>
+  <div class="dpick-head"><b id="dpick-t">Choose a remote folder to pull</b><button type="button" id="dpick-x" class="dpick-close" aria-label="Close">✕</button></div>
   <div class="dbar dpick-bar"><div class="crumbs" id="dpick-path" aria-label="Current Drive location"></div><input id="dpick-q" type="search" placeholder="Search this folder" autocomplete="off" aria-label="Search this folder"><button type="button" id="dpick-refresh" title="Refresh" aria-label="Refresh">⟳</button></div>
   <div class="dpick-body" id="dpick-list" tabindex="0"></div>
   <div class="dpick-foot">
     <label for="dpick-sel">Folder:</label><input id="dpick-sel" readonly>
-    <button type="button" id="dpick-ok" class="pri" disabled>Select Folder</button><button type="button" id="dpick-cancel">Cancel</button>
+    <button type="button" id="dpick-ok" class="pri" disabled>Pull this folder</button><button type="button" id="dpick-cancel">Cancel</button>
   </div>
 </dialog>
 <dialog id="ask">
@@ -318,6 +309,7 @@
   </div>
   <footer class="sd-foot"><button id="dx">Cancel</button><button class="pri" id="ds">Save</button></footer>
 </dialog>
+<script src="prefs.js"></script>
 <script src="desk-web.js"></script>
 <script src="rich.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/markdown-it@14.1.0/dist/markdown-it.min.js"></script>
@@ -325,10 +317,17 @@
 <script src="preview-card.js"></script>
 <script src="table.js"></script>
 <script src="app.js"></script>
+<script src="trash.js"></script>
 <script src="archive.js"></script>
 <script src="drive.js"></script>
 <script src="folders.js"></script>
 <script src="logs.js"></script>
+<script src="voice.js"></script>
+<script src="mobile.js"></script>
+<script src="info.js"></script>
+<script src="find.js"></script>
+<script src="categories.js"></script>
+<script src="resize.js"></script>
 <script src="boot.js"></script>
 </body>
 </html>

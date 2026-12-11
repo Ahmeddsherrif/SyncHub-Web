@@ -118,7 +118,7 @@ document.documentElement.classList.add('web');   // hides every [data-desktop] e
     clearLogs: async () => { localStorage.removeItem(LOGKEY); return true; },
     openLogFolder: async () => { throw new Error('Available in the desktop app only.'); },
     writeLog: (m) => log(m, 'ERROR', 'ui'),
-    sync: { list: async () => [], add: async () => desktopOnly, pick: async () => null, addAs: async () => desktopOnly, now: async () => null, pause: async () => null, remove: async () => null, open: async () => null },
+    sync: { list: async () => [], create: async () => desktopOnly, upload: async () => desktopOnly, download: async () => desktopOnly, add: async () => desktopOnly, pick: async () => null, addAs: async () => desktopOnly, now: async () => null, pause: async () => null, remove: async () => null, open: async () => null },
     onSignal(fn) { sigCb = fn; rtStart(); }, rtRestart: async () => rtStart(), onRealtime(fn) { stateCb = fn; },
     onSync() {}, onGoto() {}, onSyncError() {}, onOpenSettings() {},
   };

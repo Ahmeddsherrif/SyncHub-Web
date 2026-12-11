@@ -83,17 +83,18 @@ function hlEditor(value,{onInput,onSave,highlightText=highlight,lineNumbers=fals
   const gutter=lineNumbers?el('div',{class:'hl-gutter','aria-hidden':'true'}):null;
   const layer=lineNumbers?el('div',{class:'hllayer'},pre,ta):null;
   const root=el('div',{class:'hlbox'+(lineNumbers?' numbered':'')+(fit?' fit':'')},...(lineNumbers?[gutter,layer]:[pre,ta]));
-  const paint=()=>{
-    pre.replaceChildren(...highlightText(ta.value+'\n'));
-    if(gutter)gutter.textContent=ta.value.split('\n').map((_,i)=>String(i+1)).join('\n');
-  };     // trailing newline keeps both layers the same height
-  ta.value=value;paint();
+  let lines=-1,tm=0;
+  const paintGutter=()=>{if(!gutter)return;const n=ta.value.split('\n').length;if(n!==lines){lines=n;gutter.textContent=Array.from({length:n},(_,i)=>i+1).join('\n')}};
+  const paintNow=()=>{clearTimeout(tm);tm=0;root.classList.remove('hl-late');pre.replaceChildren(...highlightText(ta.value+'\n'));paintGutter()};   // trailing newline keeps both layers the same height
+  /* Big text: colouring the whole file on every key is what made typing crawl. Cheap work (line numbers) stays instant; the colours catch up once typing pauses. */
+  const paint=()=>{if(ta.value.length<6000){paintNow();return}paintGutter();root.classList.add('hl-late');clearTimeout(tm);tm=setTimeout(paintNow,140)};
+  ta.value=value;paintNow();
   ta.addEventListener('input',()=>{paint();onInput&&onInput(ta.value)});
   ta.addEventListener('scroll',()=>{pre.scrollTop=ta.scrollTop;pre.scrollLeft=ta.scrollLeft;if(gutter)gutter.scrollTop=ta.scrollTop});
   ta.addEventListener('keydown',e=>{
     if(e.key==='Tab'&&!e.shiftKey){e.preventDefault();document.execCommand('insertText',false,'\t')}
     else if((e.ctrlKey||e.metaKey)&&(e.key==='Enter'||e.key.toLowerCase()==='s')){e.preventDefault();onSave&&onSave()}});
-  return{root,ta,paint}}
+  return{root,ta,paint:paintNow}}
 
 /* ---------- paste into a contenteditable (page body, popup editor) ---------- */
 let plainNext=false;     // Ctrl+Shift+V = paste as plain text
