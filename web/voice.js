@@ -17,11 +17,11 @@ const AUDIO_EXT=/\.(mp3|m4a|aac|wav|ogg|oga|opus|flac|weba)$/i;
 window.isAudioItem=it=>!!it&&it.type==='file'&&(/^audio\//i.test(it.mime||'')||AUDIO_EXT.test(it.name||'')||/^voice-.*\.webm$/i.test(it.name||''));
 
 /* ---------------- player ---------------- */
-const SPEEDS=[1,1.25,1.5,2,0.75];
+const SPEEDS=[1,1.5,2];   /* same steps as WhatsApp */
 const SHARED=new Map();   /* one Audio + decoded state per file, so a rebuilt card (upload progress, sync) never stops playback */
 window.voicePlayerNode=function(it){
   const key=(it.name||'')+'|'+(it.size||0)+'|'+(it.cat||'');let st=SHARED.get(key);
-  if(!st){st={a:new Audio(),loaded:false,loading:null,speed:1,peaks:null,fb:0,views:new Set()};st.a.preload='metadata';SHARED.set(key,st)}
+  if(!st){st={a:new Audio(),loaded:false,loading:null,speed:1,peaks:null,fb:0,views:new Set()};st.a.preload='metadata';st.a.setAttribute('playsinline','');st.a.preservesPitch=true;st.a.webkitPreservesPitch=true;SHARED.set(key,st)}
   for(const v of [...st.views])if(v._id===it.id)v._dispose();
   return buildPlayer(it,st)};
 function buildPlayer(it,st){
@@ -32,23 +32,29 @@ function buildPlayer(it,st){
   const back=btn('vp-skip',SKIP(-1),'Back 10 seconds',()=>seek(a.currentTime-10));
   const fwd=btn('vp-skip',SKIP(1),'Forward 10 seconds',()=>seek(a.currentTime+10));
   const bar=document.createElement('canvas');bar.className='vp-wave';bar.setAttribute('role','slider');bar.setAttribute('aria-label','Seek');
-  let drag=false;
+  let drag=false,dragFrac=0,raf=0,lastTxt='',cw=0,chh=0,col=null;
+  /* iOS resets the rate on load()/play(); keep default + current rate in step and re-apply it at every start */
+  const setRate=()=>{try{a.defaultPlaybackRate=st.speed;if(a.playbackRate!==st.speed)a.playbackRate=st.speed;a.preservesPitch=true;a.webkitPreservesPitch=true}catch{}};
   const time=document.createElement('span');time.className='vp-time';time.textContent='0:00';
-  const spd=btn('vp-speed',st.speed+'×','Playback speed',()=>{st.speed=SPEEDS[(SPEEDS.indexOf(st.speed)+1)%SPEEDS.length];a.playbackRate=st.speed;st.views.forEach(v=>v._spd())});
+  const spd=btn('vp-speed',st.speed+'×','Playback speed',()=>{st.speed=SPEEDS[(SPEEDS.indexOf(st.speed)+1)%SPEEDS.length];setRate();st.views.forEach(v=>v._spd())});
   const ctrl=document.createElement('div');ctrl.className='vp-ctrl';ctrl.append(back,play,fwd);
   root.append(ctrl,bar,time,spd);
   const dur=()=>isFinite(a.duration)&&a.duration>0?a.duration:st.fb;
-  function draw(){
-    const r=bar.getBoundingClientRect(),dpr=devicePixelRatio||1,W=Math.round(r.width*dpr),H=Math.round(r.height*dpr);
-    if(!W)return;if(bar.width!==W||bar.height!==H){bar.width=W;bar.height=H}
-    const g=bar.getContext('2d'),step=4*dpr,n=Math.max(1,Math.floor(W/step)),d=dur(),frac=d?a.currentTime/d:0;
-    const cs=getComputedStyle(root),on=cs.getPropertyValue('--acc').trim()||'#5a5cf0',off=cs.getPropertyValue('--mute').trim()||'#888';
+  const colors=()=>{const cs=getComputedStyle(root);col={on:cs.getPropertyValue('--acc').trim()||'#5a5cf0',off:cs.getPropertyValue('--mute').trim()||'#888'}};
+  function measure(){const r=bar.getBoundingClientRect(),dpr=devicePixelRatio||1,w=Math.round(r.width*dpr),h=Math.round(r.height*dpr);
+    if(w&&(bar.width!==w||bar.height!==h)){bar.width=w;bar.height=h}cw=w;chh=h;colors()}
+  function draw(){   /* no layout reads or style lookups per frame: size and colours are cached */
+    if(!cw||!chh){measure();if(!cw)return}if(!col)colors();
+    const g=bar.getContext('2d'),dpr=devicePixelRatio||1,W=cw,H=chh,step=4*dpr,n=Math.max(1,Math.floor(W/step)),d=dur(),frac=drag?dragFrac:(d?Math.min(1,a.currentTime/d):0),pk=st.peaks;
     g.clearRect(0,0,W,H);
     for(let i=0;i<n;i++){
-      const pk=st.peaks,v=pk?pk[Math.min(pk.length-1,Math.floor(i/n*pk.length))]:0.12;
-      const h=Math.max(3*dpr,v*H);g.fillStyle=(i+.5)/n<=frac?on:off;g.fillRect(i*step,(H-h)/2,2.5*dpr,h)}}
-  function paint(){const d=dur();time.textContent=fmt(a.currentTime)+(d?' / '+fmt(d):'');draw()}
-  const ro=new ResizeObserver(draw);ro.observe(bar);
+      const v=pk?pk[Math.min(pk.length-1,Math.floor(i/n*pk.length))]:0.12,h=Math.max(3*dpr,v*H);
+      g.fillStyle=(i+.5)/n<=frac?col.on:col.off;g.fillRect(i*step,(H-h)/2,2.5*dpr,h)}}
+  function paint(){const d=dur(),t=drag&&d?dragFrac*d:a.currentTime,txt=fmt(t)+(d?' / '+fmt(d):'');if(txt!==lastTxt){lastTxt=txt;time.textContent=txt}draw()}
+  /* smooth progress: repaint every frame while playing (timeupdate only fires ~4x a second) */
+  const loop=()=>{raf=0;if(a.paused)return;paint();raf=requestAnimationFrame(loop)};
+  const startLoop=()=>{if(!raf)raf=requestAnimationFrame(loop)},stopLoop=()=>{if(raf)cancelAnimationFrame(raf);raf=0};
+  const ro=new ResizeObserver(()=>{measure();draw()});ro.observe(bar);
   async function computePeaks(blobUrl){
     try{const buf=await (await fetch(blobUrl)).arrayBuffer(),Ctx=window.AudioContext||window.webkitAudioContext,c=new Ctx();
       const au=await c.decodeAudioData(buf);c.close&&c.close();
@@ -62,7 +68,7 @@ function buildPlayer(it,st){
   async function load(){
     if(st.loaded)return;
     if(!st.loading)st.loading=(async()=>{
-      const url=await loadUrl(it);a.src=url;a.playbackRate=st.speed;
+      const url=await loadUrl(it);a.src=url;setRate();
       await new Promise(res=>{a.onloadedmetadata=res;a.onerror=res});
       /* MediaRecorder webm has no duration: force the browser to compute it */
       if(a.duration===Infinity){await new Promise(res=>{a.onseeked=()=>{a.onseeked=null;res()};a.currentTime=1e101;setTimeout(res,1500)});a.currentTime=0}
@@ -74,17 +80,21 @@ function buildPlayer(it,st){
       try{await load();await a.play()}catch(e){if(window.toast)toast('Could not play audio')}}
     else a.pause()}
   root._pause=()=>a.pause();root._st=st;root._id=it.id;root._draw=draw;root._paint=paint;root._spd=()=>{spd.textContent=st.speed+'×'};
-  root._dispose=()=>{L.forEach(([e,f])=>a.removeEventListener(e,f));st.views.delete(root);ro.disconnect()};
-  on('play',()=>{root.classList.add('playing');play.innerHTML=SVG(P.pause,20);play.title='Pause'});
-  on('pause',()=>{root.classList.remove('playing');play.innerHTML=SVG(P.play,20);play.title='Play'});
-  on('ended',()=>{a.currentTime=0;root.classList.remove('playing');play.innerHTML=SVG(P.play,20);play.title='Play';paint()});
-  on('timeupdate',paint);on('durationchange',paint);st.views.add(root);
-  if(!a.paused){root.classList.add('playing');play.innerHTML=SVG(P.pause,20);play.title='Pause'}
+  root._dispose=()=>{stopLoop();L.forEach(([e,f])=>a.removeEventListener(e,f));st.views.delete(root);ro.disconnect()};
+  on('play',()=>{setRate();colors();root.classList.add('playing');play.innerHTML=SVG(P.pause,20);play.title='Pause';startLoop()});
+  on('playing',setRate);on('loadedmetadata',setRate);
+  on('pause',()=>{stopLoop();root.classList.remove('playing');play.innerHTML=SVG(P.play,20);play.title='Play';paint()});
+  on('ended',()=>{stopLoop();a.currentTime=0;root.classList.remove('playing');play.innerHTML=SVG(P.play,20);play.title='Play';paint()});
+  on('timeupdate',()=>{if(!raf)paint()});on('durationchange',paint);st.views.add(root);
+  if(!a.paused){root.classList.add('playing');play.innerHTML=SVG(P.pause,20);play.title='Pause';startLoop()}
   if(st.loaded)requestAnimationFrame(paint);
-  const posSeek=e=>{const r=bar.getBoundingClientRect(),d=dur();if(d)seek(Math.max(0,Math.min(1,(e.clientX-r.left)/r.width))*d)};
-  bar.addEventListener('pointerdown',async e=>{e.stopPropagation();drag=true;bar.setPointerCapture(e.pointerId);await load();posSeek(e)});
-  bar.addEventListener('pointermove',e=>{if(drag)posSeek(e)});
-  bar.addEventListener('pointerup',()=>{drag=false});bar.addEventListener('pointercancel',()=>{drag=false});
+  /* drag = preview only (no seek per pointermove, that is what made it stutter); one seek on release, like WhatsApp */
+  const fracAt=e=>{const r=bar.getBoundingClientRect();return r.width?Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)):0};
+  const commit=async()=>{if(!st.loaded)await load();const d=dur();if(d)seek(dragFrac*d)};
+  bar.addEventListener('pointerdown',e=>{e.stopPropagation();drag=true;dragFrac=fracAt(e);try{bar.setPointerCapture(e.pointerId)}catch{}paint();if(!st.loaded)load().then(paint).catch(()=>{})});
+  bar.addEventListener('pointermove',e=>{if(!drag)return;dragFrac=fracAt(e);paint()});
+  bar.addEventListener('pointerup',e=>{if(!drag)return;dragFrac=fracAt(e);const was=dragFrac;commit().finally(()=>{drag=false;paint()})});
+  bar.addEventListener('pointercancel',()=>{drag=false;paint()});
   /* keyboard: space toggles, arrows skip 5s */
   root.tabIndex=0;root.addEventListener('keydown',e=>{if(e.key===' '){e.preventDefault();toggle()}else if(e.key==='ArrowLeft')seek(a.currentTime-5);else if(e.key==='ArrowRight')seek(a.currentTime+5)});
   if(it.local||!it.pending)(window.lazyImg||(f=>f()))(root,()=>{load().catch(()=>{})});
@@ -92,7 +102,8 @@ function buildPlayer(it,st){
 
 /* ---------------- recorder ---------------- */
 const rec={mr:null,chunks:[],stream:null,t0:0,acc:0,tick:0,ctx:null,an:null,raf:0,cancelled:false,mime:''};
-const pickMime=()=>['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg;codecs=opus'].find(m=>window.MediaRecorder&&MediaRecorder.isTypeSupported(m))||'';
+const IOS=/iP(hone|ad|od)/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+const pickMime=()=>(IOS?['audio/mp4','audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus']:['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg;codecs=opus']).find(m=>window.MediaRecorder&&MediaRecorder.isTypeSupported(m))||'';
 const extFor=m=>/mp4/.test(m)?'m4a':/ogg/.test(m)?'ogg':'webm';
 let ui=null;
 function elapsed(){return rec.acc+(rec.mr&&rec.mr.state==='recording'?Date.now()-rec.t0:0)}

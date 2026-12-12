@@ -332,7 +332,7 @@ function pushHubs(){if(!desk.quickHubs)return;try{warmQuick()}catch(e){}const la
 const hubItems=c=>HI().filter(i=>i.cat===c&&!i.pending);
 function renderHead(){
   const hub=S.view==='hub',n=hubItems(S.cat).length;
-  $('#ptitle').textContent=hub?(S.cat||'No hubs'):S.view==='logs'?'Activity log':S.view==='drive'?'Drive':S.view==='trash'?'Trash':'Synced folders';
+  $('#ptitle').textContent=hub?(S.cat||'No hubs'):S.view==='logs'?'Activity log':S.view==='drive'?'Drive':S.view==='trash'?'Trash':'Sync';
   $('#psub').textContent=hub?`Hub · ${n} item${n===1?'':'s'}`:S.view==='logs'?'Everything the app did, kept for the retention period you choose':S.view==='drive'?'Your Sync Hub folder on Google Drive':S.view==='trash'?`${S.trash.length} deleted item${S.trash.length===1?'':'s'} · kept for 30 days`:`${FS.length} folder${FS.length===1?'':'s'} mirrored to Drive`;
   $('#q').placeholder=S.view==='drive'?'Search this folder':hub?'Search or use hub:, type:, lang:, label:':S.view==='trash'?'Search trash or use hub:, type:, lang:, label:':S.view==='folders'?'Search folders':'Search';
   $('#saved-searches').hidden=!hub;
@@ -437,15 +437,29 @@ function mlResults(v){
     [el('div',{class:'ml-none'},'No items match')]))}
 function mlNav(title){const b=document.querySelector('#side .lib-sec .navbtn[title="'+title+'"]');if(b)b.click()}
 function mlMenu(e){
+  /* grouped menu: primary actions on top, hub arrangement as chips, activity as tiles, settings last */
   const b=e.currentTarget,r=b.getBoundingClientRect();
-  const sort=Object.entries(HS).map(([k,[l]])=>({label:l,icon:S.hsrt===k?'check':'sort',run:()=>{S.hsrt=k;localStorage.setItem('sh_hsrt',k);renderSide()}}));
-  const failed=ACT.filter(a=>a.status==='failed').length;
-  showContextMenu({target:b,currentTarget:b,clientX:r.left,clientY:r.bottom+6,preventDefault(){},stopPropagation(){}},'',[
-    {heading:'Hubs'},{label:'New hub',icon:'plus',run:newHub},{label:'Categories',icon:'hub',run:()=>window.manageCategories&&manageCategories()},
-    '-',{heading:'Group hubs'},...Object.entries(HG).map(([k,[l]])=>({label:l,icon:S.hgrp===k?'check':'hub',run:()=>{S.hgrp=k;localStorage.setItem('sh_hgrp',k);renderSide()}})),
-    '-',{heading:'Sort hubs'},...sort,
-    '-',{heading:'Activity'},{label:'Sync activity'+(failed?' · '+failed+' failed':''),icon:'sync',run:()=>mlNav('Sync activity')},{label:'Activity log',icon:'page',run:()=>mlNav('Activity log')},
-    '-',{heading:'App'},{label:'Settings',icon:'gear',run:()=>openCfg()}])}
+  closeMenu();
+  const failed=ACT.filter(a=>a.status==='failed').length,go=fn=>()=>{closeMenu();fn()};
+  const chip=(label,on,fn)=>el('button',{class:'mlm-chip'+(on?' on':''),type:'button',role:'menuitemradio','aria-checked':String(on),onclick:go(fn)},on?icon('check',13):'',el('span',{},label));
+  const tile=(ic,label,fn,badge)=>el('button',{class:'mlm-tile',type:'button',role:'menuitem',onclick:go(fn)},el('span',{class:'mlm-ic'},icon(ic,17)),el('span',{class:'mlm-tx'},label),badge?el('b',{class:'mlm-badge'},badge):'');
+  const menu=el('div',{class:'pop context-pop mlm',role:'menu','aria-label':'Menu'},
+    el('div',{class:'mlm-top'},
+      el('button',{class:'mlm-new',type:'button',role:'menuitem',onclick:go(newHub)},icon('plus',18),el('span',{},'New hub')),
+      el('button',{class:'mlm-cat',type:'button',role:'menuitem',title:'Manage categories',onclick:go(()=>window.manageCategories&&manageCategories())},icon('hub',17),el('span',{},'Categories'))),
+    el('div',{class:'mlm-sec'},el('div',{class:'mlm-h'},'Arrange hubs'),
+      el('div',{class:'mlm-sub'},'Group by'),
+      el('div',{class:'mlm-chips'},...Object.entries(HG).map(([k,[l]])=>chip(l,S.hgrp===k,()=>{S.hgrp=k;localStorage.setItem('sh_hgrp',k);renderSide()}))),
+      el('div',{class:'mlm-sub'},'Sort by'),
+      el('div',{class:'mlm-chips'},...Object.entries(HS).map(([k,[l]])=>chip(l,S.hsrt===k,()=>{S.hsrt=k;localStorage.setItem('sh_hsrt',k);renderSide()})))),
+    el('div',{class:'mlm-sec'},el('div',{class:'mlm-h'},'Activity'),
+      el('div',{class:'mlm-tiles'},tile('sync','Sync activity',()=>mlNav('Sync activity'),failed?failed+' failed':''),tile('page','Activity log',()=>mlNav('Activity log')))),
+    el('button',{class:'mlm-set',type:'button',role:'menuitem',onclick:go(()=>openCfg())},el('span',{class:'mlm-ic'},icon('gear',17)),el('span',{class:'mlm-tx'},'Settings'),el('span',{class:'mlm-go'},icon('chev',14))));
+  (([...document.querySelectorAll('dialog[open]')].pop())||document.body).append(menu);
+  menu.style.left=Math.max(8,Math.min(r.left,innerWidth-menu.offsetWidth-8))+'px';
+  placeDown(menu,r.bottom+6);
+  MENU={el:menu,kind:'context'};
+  menu.querySelector('.mlm-new')?.focus()}
 function mTop(){return el('div',{class:'m-top m-only'},
   el('button',{class:'m-circle',type:'button','aria-label':'Menu','aria-haspopup':'menu',title:'Menu',onclick:mlMenu},icon('more',20)),
   el('button',{class:'m-circle m-plus',type:'button','aria-label':'New hub',title:'New hub',onclick:newHub},icon('plus',22)))}
@@ -453,7 +467,7 @@ function waRail(){
   const rb=(v,l,ic,n)=>{const x=viewBtn(v,l,ic,n);x.classList.add('rail-btn');x.setAttribute('aria-label',l);return x};
   const failed=ACT.filter(a=>a.status==='failed').length;
   return el('nav',{class:'wa-rail d-only','aria-label':'Navigation'},
-    rb('hub','Hubs','hub'),rb('drive','Drive','drive'),desk.isWeb?'':rb('folders','Folders','fsync',FS.length),rb('trash','Trash','trash',S.trash.length),
+    rb('hub','Hubs','hub'),rb('drive','Drive','drive'),desk.isWeb?'':rb('folders','Sync','fsync',FS.length),rb('trash','Trash','trash',S.trash.length),
     rb('activity','Sync activity','sync',failed||''),rb('logs','Activity log','page'),
     el('span',{class:'sp'}),
     el('button',{class:'rail-btn',type:'button',title:S.sideCollapsed?'Show hub list':'Hide hub list','aria-label':'Toggle hub list',onclick:toggleSide},icon('panel',21)),
@@ -466,13 +480,13 @@ function mTabs(){
   const tab=(v,l,ic,n)=>{const b=viewBtn(v,l,ic,n);b.classList.add('tabbtn');return b};
   const hubs=el('button',{class:'navbtn-x tabbtn m-tab-hubs on',type:'button',title:'Hubs',onclick:()=>{const sc=document.querySelector('#side .side-scroll');if(sc)sc.scrollTo({top:0,behavior:'smooth'})}},icon('hub',22),el('span',{class:'nav-label'},'Hubs'));
   const set=el('button',{class:'tabbtn m-tab-set'+(SET.connected?'':' off'),type:'button',title:'Settings',onclick:()=>openCfg()},el('span',{class:'tab-ic'},icon('gear',22),el('i',{class:'tab-dot'})),el('span',{class:'nav-label'},'Settings'));
-  return el('nav',{class:'m-tabs m-only','aria-label':'Main'},hubs,tab('drive','Drive','drive'),desk.isWeb?'':tab('folders','Folders','fsync',FS.length),tab('trash','Trash','trash',S.trash.length),set)}
+  return el('nav',{class:'m-tabs m-only','aria-label':'Main'},hubs,tab('drive','Drive','drive'),desk.isWeb?'':tab('folders','Sync','fsync',FS.length),tab('trash','Trash','trash',S.trash.length),set)}
 function renderSide(){
   if(S.renaming)return;          // don't wipe the box while a hub is being renamed
   const hadML=document.activeElement===ML.inp;
   $('#side').replaceChildren(
     waRail(),mTop(),el('div',{class:'m-title m-only'},'Hubs'),waHead(),ML.box,
-    el('div',{class:'logo'},el('span',{class:'mark'},el('img',{src:'assets/icon.png',alt:''})),el('span',{class:'brand'},'Sync Hub'),
+    el('div',{class:'logo'},el('span',{class:'mark'},el('img',{src:'../assets/icon.png',alt:''})),el('span',{class:'brand'},'Sync Hub'),
       el('button',{class:'side-toggle',type:'button',title:S.sideCollapsed?'Expand sidebar':'Collapse sidebar','aria-label':S.sideCollapsed?'Expand sidebar':'Collapse sidebar','aria-expanded':String(!S.sideCollapsed),onclick:toggleSide},icon('panel',17))),
     el('div',{class:'side-scroll'},
       el('div',{class:'side-h'},el('span',{},'Hubs'),el('span',{class:'side-n'},S.cats.length),el('button',{class:'side-plus',type:'button',title:'New hub','aria-label':'New hub',onclick:newHub},icon('plus',14))),
@@ -480,7 +494,7 @@ function renderSide(){
       HSEL?hubSelBar():'',SHOWARCH?el('button',{class:'arch-row back',type:'button',onclick:()=>{SHOWARCH=false;renderSide()}},icon('back',16),el('span',{},'Archived hubs')):(archivedCount()?el('button',{class:'arch-row',type:'button',onclick:()=>{SHOWARCH=true;renderSide()}},icon('archive',16),el('span',{},'Archived'),el('small',{},archivedCount())):''),el('div',{class:'cats'},...hubGroups().flatMap(g=>[g.h?el('div',{class:'hgroup'},g.h,el('small',{},g.list.length)):null,...g.list.map(x=>hubBtn(x.c))]),
         el('div',{class:'cat add',tabindex:0,title:'New hub',onclick:newHub,onkeydown:e=>e.key==='Enter'&&newHub()},icon('plus',14),el('span',{},'New hub'))),
       el('div',{class:'side-h lib-sec'},el('span',{},'Library')),
-      el('nav',{class:'nav lib-sec'},viewBtn('drive','Drive','drive'),desk.isWeb?'':viewBtn('folders','Folders','fsync',FS.length),viewBtn('trash','Trash','trash',S.trash.length)),
+      el('nav',{class:'nav lib-sec'},viewBtn('drive','Drive','drive'),desk.isWeb?'':viewBtn('folders','Sync','fsync',FS.length),viewBtn('trash','Trash','trash',S.trash.length)),
       el('div',{class:'side-h lib-sec'},el('span',{},'System')),
       el('nav',{class:'nav lib-sec'},viewBtn('activity','Sync activity','sync',ACT.filter(a=>a.status==='failed').length||''),viewBtn('logs','Activity log','page'))),
     el('div',{class:'side-foot'},
@@ -528,7 +542,7 @@ function showContextMenu(e,title,items){
   const menu=el('div',{class:'pop context-pop',role:'menu','aria-label':title},
     title?el('div',{class:'pop-h'},title):'',
     ...items.map(item=>item==='-'?el('div',{class:'pop-sep','aria-hidden':'true'}):item.heading?el('div',{class:'pop-sec',role:'presentation',style:item.tone?'--tone:'+item.tone:''},item.heading):
-      el('button',{class:'pop-i'+(item.danger?' danger':'')+(item.active?' on':'')+(item.color?' has-dot':''),style:item.color?'--cc:'+item.color:item.tone?'--tone:'+item.tone:'',role:item.color?'menuitemradio':'menuitem','aria-checked':item.color?String(!!item.active):null,onclick:e=>{const r=e.currentTarget.getBoundingClientRect();closeMenu();item.run(r)}},
+      el('button',{class:'pop-i'+(item.danger?' danger':'')+(item.disabled?' off':'')+(item.active?' on':'')+(item.color?' has-dot':''),style:item.color?'--cc:'+item.color:item.tone?'--tone:'+item.tone:'',role:item.color?'menuitemradio':'menuitem','aria-checked':item.color?String(!!item.active):null,disabled:item.disabled?true:null,onclick:e=>{const r=e.currentTarget.getBoundingClientRect();closeMenu();item.run(r)}},
         item.color?el('span',{class:'pop-dot'+(item.active?' on':'')},item.active?icon('check',11):''):icon(item.icon,15),
         el('span',{class:'context-label'},item.label),item.meta!=null?el('small',{class:'pop-meta'},item.meta):''))); 
   (([...document.querySelectorAll('dialog[open]')].pop())||document.body).append(menu);   /* inside an open modal dialog, or it would sit behind it */
@@ -582,11 +596,17 @@ function newHub(){   // instant: create it, switch to it, rename later (pencil /
   ML.inp.value='';   // a leftover home-screen search would hide the new hub
   let k=S.cats.length+1;while(S.cats.includes('Hub '+k))k++;
   const n='Hub '+k;hubStamp(n);mutate('addcat',{name:n},()=>{S.cats.push(n)});openHub(n);setTimeout(()=>$('#txt').focus(),50)}
+/* replaceWith() throws when a blur handler moved the node first (focused inputs fire blur while being removed); swap defensively instead */
+function safeSwap(oldN,newN){
+  const p=oldN&&oldN.parentNode;if(!p||!newN)return false;
+  try{p.replaceChild(newN,oldN);return true}
+  catch(e){try{if(oldN.parentNode)oldN.parentNode.removeChild(oldN);if(!newN.parentNode&&p.isConnected)p.appendChild(newN)}catch(_){}return false}}
+window.safeSwap=safeSwap;
 function startRename(c){
   S.renaming=null;renderSide();
   const row=[...document.querySelectorAll('#side .cat[data-hub]')].find(r=>r.dataset.hub===c);if(!row)return;
   const inp=el('input',{class:'cat-in',value:c,spellcheck:'false','aria-label':'Hub name'});
-  row.querySelector('.hn').replaceWith(inp);S.renaming=c;inp.focus();inp.select();
+  const hn=row.querySelector('.hn');if(!hn||!safeSwap(hn,inp)){S.renaming=null;return}S.renaming=c;inp.focus();inp.select();
   let done=false;
   const end=ok=>{if(done)return;done=true;S.renaming=null;const n=inp.value.trim();renderSide();if(ok&&n&&n!==c)commitRename(c,n)};
   inp.onkeydown=e=>{e.stopPropagation();if(e.key==='Enter'){e.preventDefault();end(true)}else if(e.key==='Escape'){e.preventDefault();end(false)}};
@@ -974,12 +994,12 @@ function card(it,T){
       let done=false;
       const end=save=>{
         if(done)return;done=true;
-        const v=inp.value.trim();inp.replaceWith(labelEl);
+        const v=inp.value.trim();inp.onblur=null;safeSwap(inp,labelEl);
         if(save&&v!==shown&&!(!it.comment&&v===kindOf2(it))){labelEl.textContent=v||kindOf2(it);mutate('update',{id:it.id,patch:{comment:v}},()=>{it.comment=v})}};
       ['click','dblclick','mousedown','pointerdown'].forEach(t=>inp.addEventListener(t,ev=>ev.stopPropagation()));
       inp.addEventListener('keydown',ev=>{ev.stopPropagation();if(ev.key==='Enter'){ev.preventDefault();end(true)}else if(ev.key==='Escape'){ev.preventDefault();end(false)}});
-      inp.addEventListener('blur',()=>end(true));
-      labelEl.replaceWith(inp);inp.focus();inp.select()})}
+      inp.onblur=()=>end(true);
+      if(!safeSwap(labelEl,inp))return;inp.focus();inp.select()})}
   /* Drag by the card header onto a hub in the sidebar to move it (drags every selected item if this one is selected). */
   if(!it.pending&&!T){
     head.addEventListener('mousedown',e=>{if(e.button===0&&!e.target.closest('button,input,label,a,select'))root.draggable=true});
@@ -1419,6 +1439,14 @@ composerEditor.ta.setAttribute('aria-label','Text to save');
 const desktopPlaceholder=originalComposer.placeholder,setPlaceholder=()=>{composerEditor.ta.placeholder='Type a message'};
 setPlaceholder();MOBILE.addEventListener('change',()=>{setPlaceholder();renderSide();resizeComposer()});
 originalComposer.replaceWith(composerEditor.root);requestAnimationFrame(resizeComposer);
+/* re-fit whenever layout settles: fonts, rotation/resize, hub shown, composer width changes. A single early fit could run before these and leave a stale height (bar not one row). */
+(()=>{let t;const again=()=>{cancelAnimationFrame(t);t=requestAnimationFrame(resizeComposer)};
+  [0,120,400,1200].forEach(ms=>setTimeout(again,ms));
+  if(document.fonts&&document.fonts.ready)document.fonts.ready.then(again);
+  addEventListener('resize',again);addEventListener('orientationchange',again);addEventListener('pageshow',again);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)again()});
+  if(window.ResizeObserver){const r=composerEditor.root.parentElement;if(r)new ResizeObserver(again).observe(r)}
+  new MutationObserver(again).observe(document.body,{attributes:true,attributeFilter:['class']})})();
 window.addEventListener('resize',resizeComposer);
 if(!['all','snippets','text','link','image','file'].includes(S.trashType))S.trashType='all';
 if(!['date','hub','type','none'].includes(S.trashGroup))S.trashGroup='date';

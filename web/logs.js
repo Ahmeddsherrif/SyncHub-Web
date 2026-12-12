@@ -37,7 +37,7 @@ function logCat(entry){
 /* ---------- Log rendering: scale, ids, highlighting, windowed list ---------- */
 const LOG_ROW=29;                                        // height of a collapsed row (px); keeps the window maths exact
 const LOG_SCALES=[1000,10000,100000,1000000];
-const logIdWidth=()=>String(LOGS.limit).length;          // 1k -> 4 digits, 10k -> 5, 100k -> 6, 1M -> 7
+const logIdWidth=()=>Math.max(String(LOGS.limit).length,String(LOGS.entries.length).length);          // 1k -> 4 digits, 10k -> 5, 100k -> 6, 1M -> 7
 const logId=n=>String(n).padStart(logIdWidth(),'0');     // every row (old and new) is padded to the current scale
 const numberLogs=list=>{list.forEach((x,i)=>{x.seq=i+1});return list};   // seq is unique per scale (1..limit) and ignores filters
 LOGS.heights=new Map();LOGS.view=null;LOGS.win=null;LOGS.lastLoad=0;
@@ -185,7 +185,7 @@ async function sharedAudit(){
 async function loadLogs(){
   if(LOGS.loading){LOGS.again=true;return}
   LOGS.loading=true;
-  try{const result=await desk.readLogs(LOGS.limit);const shared=await sharedAudit();LOGS.entries=numberLogs([...result.entries,...shared].sort((a,b)=>Date.parse(a.time)-Date.parse(b.time)).slice(-LOGS.limit));LOGS.truncated=!!result.truncated;LOGS.lastLoad=Date.now();renderLogs()}
+  try{const want=LOGS.range!=='all'?Math.max(LOGS.limit,100000):LOGS.limit;const result=await desk.readLogs(want);const shared=await sharedAudit();LOGS.entries=numberLogs([...result.entries,...shared].sort((a,b)=>Date.parse(a.time)-Date.parse(b.time)).slice(-want));LOGS.truncated=!!result.truncated;LOGS.lastLoad=Date.now();renderLogs()}
   catch(e){$('#logs-status').textContent='Could not read logs';$('#logs-status').classList.add('has-errors');$('#logs-entries').replaceChildren(el('div',{class:'logs-empty'},e.message));toast('Could not read application logs: '+e.message)}
   finally{LOGS.loading=false;if(LOGS.again){LOGS.again=false;loadLogs()}}}
 function openLogs(){
@@ -232,7 +232,10 @@ function setLogPick(open){const pop=$('#logs-pick-pop');pop.hidden=!open;$('#log
 $('#logs-pick').onclick=e=>{e.stopPropagation();setLogPick($('#logs-pick-pop').hidden)};
 document.addEventListener('mousedown',e=>{if(!$('#logs-pick-pop').hidden&&!e.target.closest('.logs-pick-wrap'))setLogPick(false)});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#logs-pick-pop').hidden)setLogPick(false)});
-$('#logs-range').onchange=e=>{LOGS.range=e.target.value;renderLogs()};
+/* time range: chips, remembered; a range reaches back past the normal line limit (the filter only sees lines that were loaded) */
+const paintRange=()=>document.querySelectorAll('#logs-range [data-log-range]').forEach(b=>{const on=b.dataset.logRange===LOGS.range;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on))});
+(()=>{try{const r=localStorage.getItem('sh_logs_range');if(['all','15m','1h','24h','7d','30d'].includes(r))LOGS.range=r}catch(x){}paintRange()})();
+$('#logs-range').addEventListener('click',e=>{const b=e.target.closest('[data-log-range]');if(!b)return;LOGS.range=b.dataset.logRange;try{localStorage.setItem('sh_logs_range',LOGS.range)}catch(x){}paintRange();renderLogs();loadLogs()});
 (()=>{const saved=Number(localStorage.getItem('sh_logs_limit'));if(LOG_SCALES.includes(saved)){LOGS.limit=saved;$('#logs-limit').value=String(saved)}})();
 $('#logs-limit').onchange=e=>{LOGS.limit=Number(e.target.value);try{localStorage.setItem('sh_logs_limit',String(LOGS.limit))}catch(x){}
   LOGS.heights.clear();renderLogs();loadLogs()};   // ids re-pad to the new scale at once, then more history loads in

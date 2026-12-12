@@ -1,0 +1,19 @@
+{
+  "name": "synchub",
+  "productName": "SyncHub",
+  "version": "1.0.0",
+  "description": "Sync Hub desktop app",
+  "main": "main.js",
+  "devDependencies": {
+    "@electron/packager": "^18.3.0",
+    "electron": "^33.0.0"
+  },
+  "dependencies": {
+    "markdown-it": "^14.1.0",
+    "mammoth": "^1.13.1",
+    "xlsx": "^0.18.5"
+  },
+  "scripts": {
+    "build": "node build.js"
+  }
+}

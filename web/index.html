@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="en" class="web">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Sync Hub</title>
-<link rel="icon" type="image/png" href="assets/icon.png">
+<link rel="icon" type="image/png" href="../assets/icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;500;600;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -102,12 +102,12 @@
               <button type="button" data-log-mode="ping" title="Background pings, refreshes and up-to-date checks">Pings</button>
               <button type="button" data-log-mode="system" title="App start-up and internal messages">System</button>
             </div>
-            <label class="logs-range-label">Time range
-              <select id="logs-range" aria-label="Log time range">
-                <option value="all">All time</option><option value="15m">Last 15 minutes</option><option value="1h">Last hour</option>
-                <option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option>
-              </select>
-            </label>
+            <div class="logs-range-label" id="logs-range" role="group" aria-label="Log time range"><span class="logs-sub">Time range</span>
+              <div class="logs-range-chips">
+                <button type="button" class="on" data-log-range="all">All time</button><button type="button" data-log-range="15m">15 min</button><button type="button" data-log-range="1h">1 hour</button>
+                <button type="button" data-log-range="24h">24 hours</button><button type="button" data-log-range="7d">7 days</button><button type="button" data-log-range="30d">30 days</button>
+              </div>
+            </div>
           </section>
           <section class="logs-sec"><h3><span data-ic="term" data-size="14"></span>Actions</h3>
             <h4>Entries</h4>
@@ -311,9 +311,8 @@
   <footer class="sd-foot"><button id="dx">Cancel</button><button class="pri" id="ds">Save</button></footer>
 </dialog>
 <script src="prefs.js"></script>
-<script src="desk-web.js"></script>
 <script src="rich.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/markdown-it@14.1.0/dist/markdown-it.min.js"></script>
+<script src="../node_modules/markdown-it/dist/markdown-it.min.js"></script>
 <script src="extras.js"></script>
 <script src="preview-card.js"></script>
 <script src="table.js"></script>

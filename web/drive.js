@@ -204,7 +204,7 @@ function startDriveRename(id){
   D.renaming=false;renderDrive();
   const row=document.querySelector(`#drive .drow[data-id="${id}"]`),f=D.data&&[...D.data.folders,...D.data.files].find(x=>x.id===id);if(!row||!f)return;
   const dir=row.classList.contains('dirrow'),b=row.querySelector('.nm b'),inp=el('input',{class:'dn-in',value:f.name,spellcheck:'false','aria-label':'Name'});
-  row.draggable=false;b.replaceWith(inp);D.renaming=true;inp.focus();
+  row.draggable=false;if(!b||!(window.safeSwap?safeSwap(b,inp):(b.replaceWith(inp),true))){D.renaming=false;return}D.renaming=true;inp.focus();
   const dot=!dir&&f.name.lastIndexOf('.')>0?f.name.lastIndexOf('.'):f.name.length;inp.setSelectionRange(0,dot);   // files: select the name, not the extension
   let done=false;
   const end=ok=>{if(done)return;done=true;D.renaming=false;const n=inp.value.trim();renderDrive();

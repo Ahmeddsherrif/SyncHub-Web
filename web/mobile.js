@@ -16,8 +16,25 @@ function closeChat(fromPop){
 const _openHub=window.openHub;
 window.openHub=function(c){_openHub.apply(this,arguments);openChat(true)};
 /* renaming happens inline in the chat list, so go there first */
+/* phones: rename opens a WhatsApp-style "Enter name" card (current name shown, counter, Cancel / Save) that sits in the upper part of the screen so the keyboard never covers it */
 const _startRename=window.startRename;
-if(_startRename)window.startRename=function(c){if(MQ.matches&&inChat())B.classList.remove('m-chat');return _startRename.apply(this,arguments)};
+if(_startRename)window.startRename=function(c){
+  if(!MQ.matches)return _startRename.apply(this,arguments);
+  if(document.getElementById('rn-ov'))return;
+  const MAX=60,ov=document.createElement('div');ov.id='rn-ov';
+  ov.innerHTML='<div class="rn-card" role="dialog" aria-modal="true" aria-labelledby="rn-t"><h3 id="rn-t">Rename hub</h3><div class="rn-av"></div><div class="rn-field"><input class="rn-in" type="text" enterkeyhint="done" autocomplete="off" autocapitalize="sentences" spellcheck="false" aria-label="Hub name"><span class="rn-ct"></span></div><div class="rn-acts"><button type="button" class="rn-x">Cancel</button><button type="button" class="rn-ok">Save</button></div></div>';
+  const $=q=>ov.querySelector(q),inp=$('.rn-in'),ct=$('.rn-ct'),ok=$('.rn-ok'),av=$('.rn-av');
+  inp.maxLength=MAX;inp.value=c;av.textContent=(c.trim()[0]||'?').toUpperCase();
+  av.style.setProperty('--mc',typeof catColor==='function'?catColor(c):'var(--acc)');
+  const vv=window.visualViewport,fit=()=>{const h=vv?vv.height:innerHeight,t=vv?vv.offsetTop:0;ov.style.setProperty('--vh',h+'px');ov.style.setProperty('--vt',t+'px')};
+  const upd=()=>{const n=inp.value.trim();ct.textContent=inp.value.length+'/'+MAX;ok.disabled=!n||n===c};
+  const close=()=>{if(vv){vv.removeEventListener('resize',fit);vv.removeEventListener('scroll',fit)}ov.remove()};
+  const save=()=>{const n=inp.value.trim();if(!n||n===c){close();return}close();if(typeof commitRename==='function')commitRename(c,n)};
+  inp.oninput=upd;inp.onkeydown=e=>{e.stopPropagation();if(e.key==='Enter'){e.preventDefault();save()}else if(e.key==='Escape'){e.preventDefault();close()}};
+  $('.rn-x').onclick=close;ok.onclick=save;ov.addEventListener('click',e=>{if(e.target===ov)close()});
+  if(vv){vv.addEventListener('resize',fit);vv.addEventListener('scroll',fit)}
+  fit();upd();document.body.appendChild(ov);
+  setTimeout(()=>{inp.focus();inp.select()},30)};
 /* Library / System rows (Drive, Trash, Logs...) open as a chat-style screen too */
 side.addEventListener('click',e=>{if(MQ.matches&&e.target.closest('.navbtn'))openChat(true)});
 $i('m-back').addEventListener('click',()=>closeChat(false));
@@ -33,7 +50,7 @@ function paintAv(){av.textContent=(pt.textContent.trim()[0]||'?').toUpperCase();
 new MutationObserver(paintAv).observe(pt,{childList:true,characterData:true,subtree:true});paintAv();
 /* tap a bubble to show its actions (like WhatsApp's message menu) */
 grid.addEventListener('click',e=>{
-  if(!MQ.matches||e.target.closest('button,a,input,textarea,select,summary,.bar,pre,img,video,[contenteditable]'))return;
+  if(!MQ.matches||e.target.closest('button,a,input,textarea,select,summary,.bar,.vp,pre,img,video,[contenteditable]'))return;
   const it=e.target.closest('.item');if(!it)return;
   const was=it.classList.contains('m-open');
   grid.querySelectorAll('.item.m-open').forEach(x=>x.classList.remove('m-open'));
@@ -55,7 +72,10 @@ camIn.onchange=()=>{const f=[...camIn.files];camIn.value='';if(f.length&&typeof 
 cam.onclick=()=>camIn.click();
 const menu=document.createElement('div');menu.id='plusmenu';menu.hidden=true;
 const item=(label,p,fn)=>{const b=document.createElement('button');b.type='button';b.innerHTML=svg(p,20)+'<span>'+label+'</span>';b.onclick=()=>{menu.hidden=true;plus.classList.remove('on');fn()};return b};
-menu.append(item('Upload files',UPL,()=>up.click()),item('Paste clipboard',PST,()=>paste&&paste.click()),item('Camera',CAM,()=>camIn.click()));
+/* iOS anchors its Photo Library / Take Photo / Choose Files sheet to the file input, so park the (invisible) input exactly on the + button first */
+const anchorFile=()=>{if(!file)return;const r=plus.getBoundingClientRect(),st=file.style,S=(k,v)=>st.setProperty(k,v,'important');
+  S('display','block');S('position','fixed');S('left',r.left+'px');S('top',r.top+'px');S('bottom','auto');S('right','auto');S('width',r.width+'px');S('height',r.height+'px');S('opacity','0');S('pointer-events','none');S('z-index','-1')};
+menu.append(item('Upload files',UPL,()=>{anchorFile();up.click()}),item('Paste clipboard',PST,()=>paste&&paste.click()),item('Camera',CAM,()=>camIn.click()));
 plus.onclick=e=>{e.stopPropagation();menu.hidden=!menu.hidden;plus.classList.toggle('on',!menu.hidden)};
 document.addEventListener('click',e=>{if(!menu.hidden&&!menu.contains(e.target)){menu.hidden=true;plus.classList.remove('on')}});
 row.prepend(plus);const mic=$i('mic');(mic||$i('save')||row.lastElementChild).before(cam);
@@ -102,7 +122,7 @@ attach(side,'.cat[data-hub]',{
   right:{label:el=>ARCH.has(el.dataset.hub)?'Unarchive':'Archive',run:el=>{const c=el.dataset.hub;setArchived([c],!ARCH.has(c))}},
   left:{label:()=>'Delete',run:el=>delHub(el.dataset.hub)}});
 attach(grid,'.item[data-id]',{
-  ignore:(t,el)=>el.classList.contains('trash-item')||el.classList.contains('pending')||!!t.closest('input,textarea,select,video,audio,[contenteditable]')||S.view==='trash',
+  ignore:(t,el)=>el.classList.contains('trash-item')||el.classList.contains('pending')||!!t.closest('input,textarea,select,video,audio,[contenteditable],.vp')||S.view==='trash',
   left:{label:()=>'Delete',run:el=>{const it=S.items.find(x=>x.id===el.dataset.id);if(it)softDel(it)}}});
 })();
 
