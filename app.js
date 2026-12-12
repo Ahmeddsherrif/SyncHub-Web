@@ -486,7 +486,7 @@ function renderSide(){
   const hadML=document.activeElement===ML.inp;
   $('#side').replaceChildren(
     waRail(),mTop(),el('div',{class:'m-title m-only'},'Hubs'),waHead(),ML.box,
-    el('div',{class:'logo'},el('span',{class:'mark'},el('img',{src:'../assets/icon.png',alt:''})),el('span',{class:'brand'},'Sync Hub'),
+    el('div',{class:'logo'},el('span',{class:'mark'},el('img',{src:'assets/icon.png',alt:''})),el('span',{class:'brand'},'Sync Hub'),
       el('button',{class:'side-toggle',type:'button',title:S.sideCollapsed?'Expand sidebar':'Collapse sidebar','aria-label':S.sideCollapsed?'Expand sidebar':'Collapse sidebar','aria-expanded':String(!S.sideCollapsed),onclick:toggleSide},icon('panel',17))),
     el('div',{class:'side-scroll'},
       el('div',{class:'side-h'},el('span',{},'Hubs'),el('span',{class:'side-n'},S.cats.length),el('button',{class:'side-plus',type:'button',title:'New hub','aria-label':'New hub',onclick:newHub},icon('plus',14))),
