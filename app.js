@@ -1,6 +1,6 @@
 'use strict';
 const $=s=>document.querySelector(s);
-const S={dev:'',view:'hub',items:[],trash:[],trashSelected:new Set(),selected:new Set(),cats:['General'],cat:localStorage.getItem('sh_hub')||'General',grp:'date',srt:'new',trashType:localStorage.getItem('sh_trash_type')||'all',trashGroup:localStorage.getItem('sh_trash_group')||'date',trashSort:localStorage.getItem('sh_trash_sort')||'new',renaming:null,hgrp:({none:'none',act:'act'})[localStorage.getItem('sh_hgrp')]||'act',hsrt:localStorage.getItem('sh_hsrt')||'old',type:'all',q:'',ver:null,busy:0,hold:0,seq:0,dseq:0,authFail:false,sideCollapsed:localStorage.getItem('sh_side_collapsed')==='1'};
+const S={dev:'',view:'hub',items:[],trash:[],trashSelected:new Set(),selected:new Set(),cats:['Inbox'],cat:localStorage.getItem('sh_hub')||'Inbox',grp:'date',srt:'new',trashType:localStorage.getItem('sh_trash_type')||'all',trashGroup:localStorage.getItem('sh_trash_group')||'date',trashSort:localStorage.getItem('sh_trash_sort')||'new',renaming:null,hgrp:({none:'none',act:'act'})[localStorage.getItem('sh_hgrp')]||'act',hsrt:localStorage.getItem('sh_hsrt')||'old',type:'all',q:'',ver:null,busy:0,hold:0,seq:0,dseq:0,authFail:false,sideCollapsed:localStorage.getItem('sh_side_collapsed')==='1'};
 const COMPACT_KEY='sh_compact';
 const MOBILE=matchMedia('(max-width:720px)');
 document.body.classList.toggle('compact',localStorage.getItem(COMPACT_KEY)==='1');
@@ -74,6 +74,13 @@ const IC={
   palette:'<path d="M12 3a9 9 0 1 0 0 18h1.5a2 2 0 0 0 1.4-3.4 1.8 1.8 0 0 1 1.3-3.1H18a3 3 0 0 0 3-3A8.5 8.5 0 0 0 12 3Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7.5" r="1"/><circle cx="15" cy="8" r="1"/>',
 };
 const TI={text:'text',image:'image',file:'file',rich:'rich',page:'page',link:'link'};
+/* Inbox: the GTD capture hub. Always exists, always pinned first, can't be deleted, renamed or archived. */
+const INBOX='Inbox';
+const GTD_HUBS=[INBOX,'Next Actions','Waiting For','Projects','Someday/Maybe','Tickler','Reference'];
+const GTD_COLORS={'Inbox':'#5a7cf0','Next Actions':'#22a45d','Waiting For':'#e08a14','Projects':'#8b5cf6','Someday/Maybe':'#14a3b8','Tickler':'#e0489a','Reference':'#7a8aa0'};
+const isInbox=c=>c===INBOX,isSys=c=>GTD_HUBS.includes(c);
+const sysAsked=new Set();
+function normCats(cats){return[...GTD_HUBS,...(cats||[]).filter(c=>!isSys(c))]}
 const HI=()=>S.items.filter(i=>i.type!=='page');   // old Pages (from earlier versions) are ignored; a Hub is what used to be a category
 const TL={text:'Text',image:'Image',file:'File'};
 const HUB_COLOR_PALETTE=[['Blue','#5a7cf0'],['Pink','#e0489a'],['Green','#22a45d'],['Orange','#e08a14'],['Purple','#8b5cf6'],['Teal','#14a3b8'],['Red','#d6453d'],['Slate','#7a8aa0']];
@@ -85,7 +92,7 @@ const HUB_CUSTOM_COLORS=(()=>{
     return Object.fromEntries(Object.entries(saved).filter(([,color])=>typeof color==='string'&&/^#[\da-f]{6}$/i.test(color)));
   }catch(e){return{}}
 })();
-const catColor=c=>{if(HUB_CUSTOM_COLORS[c])return HUB_CUSTOM_COLORS[c];const i=S.cats.indexOf(c);if(i>-1)return HUBCOL[i%HUBCOL.length];let h=7;for(const ch of c)h=(h*33+ch.charCodeAt(0))>>>0;return HUBCOL[h%HUBCOL.length]};   // each hub gets its own colour
+const catColor=c=>{if(HUB_CUSTOM_COLORS[c])return HUB_CUSTOM_COLORS[c];if(GTD_COLORS[c])return GTD_COLORS[c];const i=S.cats.indexOf(c);if(i>-1)return HUBCOL[i%HUBCOL.length];let h=7;for(const ch of c)h=(h*33+ch.charCodeAt(0))>>>0;return HUBCOL[h%HUBCOL.length]};   // each hub gets its own colour
 function saveHubColors(){localStorage.setItem(HUB_COLOR_KEY,JSON.stringify(HUB_CUSTOM_COLORS))}
 function moveHubColor(from,to){window.moveHubPic&&moveHubPic(from,to);const color=HUB_CUSTOM_COLORS[from];if(!color)return;delete HUB_CUSTOM_COLORS[from];HUB_CUSTOM_COLORS[to]=color;saveHubColors()}
 function setHubColor(c,color){if(!/^#[\da-f]{6}$/i.test(color))return;HUB_CUSTOM_COLORS[c]=color.toLowerCase();saveHubColors();render()}
@@ -224,7 +231,7 @@ function pendingQueueCount(){
 /* ---------- Hub data ---------- */
 const GONE=new Set();   // ids deleted here whose server delete is still pending: a stale list from another device/poll must not resurrect them
 function apply(j){
-  if(j.items){const seen=new Set();j.items=j.items.filter(x=>!GONE.has(x.id)&&!(x.id&&seen.has(x.id)&&1)&&(seen.add(x.id),true));const tmp=S.items.filter(i=>i.pending&&!j.items.some(x=>x.id===i.id));S.items=[...tmp,...j.items];S.cats=j.cats;S.ver=j.ver;if(!S.cats.includes(S.cat))S.cat=S.cats[0]||'';if(S.view==='trash')loadTrash(true)}
+  if(j.items){const seen=new Set();j.items=j.items.filter(x=>!GONE.has(x.id)&&!(x.id&&seen.has(x.id)&&1)&&(seen.add(x.id),true));const tmp=S.items.filter(i=>i.pending&&!j.items.some(x=>x.id===i.id));S.items=[...tmp,...j.items];const missing=GTD_HUBS.filter(h=>!(j.cats||[]).includes(h)&&!sysAsked.has(h));S.cats=normCats(j.cats);S.ver=j.ver;if(missing.length){missing.forEach(h=>sysAsked.add(h));setTimeout(async()=>{for(const h of missing){try{await mutate('addcat',{name:h})}catch(e){}}},0)}if(!S.cats.includes(S.cat))S.cat=INBOX;if(S.view==='trash')loadTrash(true)}
   render()}
 function apiActionError(error,feature,action){
   return /Unknown action/i.test(error.message||'')
@@ -307,7 +314,7 @@ function renderCore(){
   renderSide();renderHead();
   $('#folders').hidden=S.view!=='folders';$('#hub').hidden=S.view!=='hub'&&S.view!=='trash';document.body.classList.toggle('in-trash',S.view==='trash');document.body.classList.toggle('no-hubs',S.view==='hub'&&!S.cats.length);$('#drive').hidden=S.view!=='drive';$('#trash').hidden=S.view!=='trash';$('#logs').hidden=S.view!=='logs';$('#activity').hidden=S.view!=='activity';document.querySelector('.scroll').classList.toggle('logs-mode',S.view==='logs');document.querySelector('.scroll').classList.toggle('hub-mode',S.view==='hub'||S.view==='trash');
   $('#toolbar').hidden=S.view!=='hub';$('#trash-toolbar').hidden=S.view!=='trash';$('#searchbox').hidden=S.view==='logs'||S.view==='activity';
-  if(S.view==='logs');else if(S.view==='activity')renderActivity();else if(S.view==='folders')renderFolders();else if(S.view==='drive')renderDrive();else if(S.view==='trash')renderTrash();else if(!S.cats.length)renderNoHubs();else renderHub();
+  if(S.view==='logs'||S.view==='engage'||S.view==='review');else if(S.view==='activity')renderActivity();else if(S.view==='folders')renderFolders();else if(S.view==='drive')renderDrive();else if(S.view==='trash')renderTrash();else if(!S.cats.length)renderNoHubs();else renderHub();
   if($('#viewer').open)paintVHead();
   pushHubs()}
 let hubSig='';
@@ -324,7 +331,7 @@ function quickThumb(it){
     const u=c.toDataURL('image/jpeg',.7);qthumbs[k]=u;qbyname[(it.cat||'')+'|'+(it.name||'')]=u
   })().catch(()=>{}).finally(()=>{delete qreq['b'+k];hubSig='';pushHubs()});
   return ''}
-function latestPerHub(){const by={};for(const it of HI()){if(it.type==='page')continue;const c=it.cat||'General';(by[c]=by[c]||[]).push(it)}
+function latestPerHub(){const by={};for(const it of HI()){if(it.type==='page')continue;const c=it.cat||'Inbox';(by[c]=by[c]||[]).push(it)}
   const m={};for(const c in by){m[c]=by[c].sort((x,y)=>(y.ts||0)-(x.ts||0)).slice(0,6).map(it=>({id:it.id,type:it.type==='file'?'file':it.type==='image'?'image':isLinkItem(it)?'link':it.type==='rich'?'rich':'text',ts:it.ts||0,
     title:it.comment||kindOf2(it),full:it.type==='image'||it.type==='file'?'':String(it.type==='rich'?(it.text||richPlainText(cleanHtml(it.html||''))):(it.text||'')).slice(0,6000),snip:it.type==='text'&&!isLinkItem(it)&&isSnippet(it.text||''),ext:it.type==='file'?ext(it.name||''):'',pending:!!it.pending,pct:it.pending&&typeof it.pct==='number'?it.pct:null,offline:!!it.pending&&(!!it.offline||!navigator.onLine),
     thumb:it.type==='image'?quickThumb(it):'',preview:it.type==='image'||it.type==='file'?(it.name||it.type):String(it.type==='rich'?(it.text||richPlainText(cleanHtml(it.html||''))):(it.text||'')).slice(0,400)}))}return m}
@@ -433,7 +440,7 @@ function mlResults(v){
   box.replaceChildren(...(hits.length?[el('div',{class:'ml-h'},'Items',el('small',{},hits.length)),...hits.map(it=>
     el('button',{class:'ml-hit',type:'button',onclick:()=>{ML.inp.value='';openHub(it.cat);mlFilter();setTimeout(()=>jumpTo(it.id),300)}},
       el('span',{class:'tbadge t-'+(isSnippet(it.text||'')?'snippet':'text')},icon(TI[it.type]||'text',14)),
-      el('span',{class:'ml-main'},el('span',{class:'ml-top'},el('b',{},it.cat||'General'),el('time',{},sentTime(it.ts))),el('span',{class:'ml-line'},line(it)))))]:
+      el('span',{class:'ml-main'},el('span',{class:'ml-top'},el('b',{},it.cat||'Inbox'),el('time',{},sentTime(it.ts))),el('span',{class:'ml-line'},line(it)))))]:
     [el('div',{class:'ml-none'},'No items match')]))}
 function mlNav(title){const b=document.querySelector('#side .lib-sec .navbtn[title="'+title+'"]');if(b)b.click()}
 function mlMenu(e){
@@ -467,7 +474,7 @@ function waRail(){
   const rb=(v,l,ic,n)=>{const x=viewBtn(v,l,ic,n);x.classList.add('rail-btn');x.setAttribute('aria-label',l);return x};
   const failed=ACT.filter(a=>a.status==='failed').length;
   return el('nav',{class:'wa-rail d-only','aria-label':'Navigation'},
-    rb('hub','Hubs','hub'),rb('drive','Drive','drive'),desk.isWeb?'':rb('folders','Sync','fsync',FS.length),rb('trash','Trash','trash',S.trash.length),
+    rb('hub','Hubs','hub',hubItems(INBOX).length||''),rb('engage','Engage','check'),rb('review','Weekly review','wand'),rb('drive','Drive','drive'),desk.isWeb?'':rb('folders','Sync','fsync',FS.length),rb('trash','Trash','trash',S.trash.length),
     rb('activity','Sync activity','sync',failed||''),rb('logs','Activity log','page'),
     el('span',{class:'sp'}),
     el('button',{class:'rail-btn',type:'button',title:S.sideCollapsed?'Show hub list':'Hide hub list','aria-label':'Toggle hub list',onclick:toggleSide},icon('panel',21)),
@@ -491,8 +498,9 @@ function renderSide(){
     el('div',{class:'side-scroll'},
       el('div',{class:'side-h'},el('span',{},'Hubs'),el('span',{class:'side-n'},S.cats.length),el('button',{class:'side-plus',type:'button',title:'New hub','aria-label':'New hub',onclick:newHub},icon('plus',14))),
       el('div',{class:'hctls'},hctl('group',HG,'hgrp','Group hubs by'),hctl('sort',HS,'hsrt','Sort hubs by')),
-      HSEL?hubSelBar():'',SHOWARCH?el('button',{class:'arch-row back',type:'button',onclick:()=>{SHOWARCH=false;renderSide()}},icon('back',16),el('span',{},'Archived hubs')):(archivedCount()?el('button',{class:'arch-row',type:'button',onclick:()=>{SHOWARCH=true;renderSide()}},icon('archive',16),el('span',{},'Archived'),el('small',{},archivedCount())):''),el('div',{class:'cats'},...hubGroups().flatMap(g=>[g.h?el('div',{class:'hgroup'},g.h,el('small',{},g.list.length)):null,...g.list.map(x=>hubBtn(x.c))]),
+      HSEL?hubSelBar():'',SHOWARCH?el('button',{class:'arch-row back',type:'button',onclick:()=>{SHOWARCH=false;renderSide()}},icon('back',16),el('span',{},'Archived hubs')):(archivedCount()?el('button',{class:'arch-row',type:'button',onclick:()=>{SHOWARCH=true;renderSide()}},icon('archive',16),el('span',{},'Archived'),el('small',{},archivedCount())):''),el('div',{class:'cats'},...hubGroups().flatMap(g=>[g.h?el('div',{class:'hgroup'},g.h,el('small',{},g.list.length)):null,...g.list.map(x=>hubBtn(x.c)),g.pinned?el('div',{class:'pin-sep','aria-hidden':'true'}):null]),
         el('div',{class:'cat add',tabindex:0,title:'New hub',onclick:newHub,onkeydown:e=>e.key==='Enter'&&newHub()},icon('plus',14),el('span',{},'New hub'))),
+      ...(window.gtdNav?gtdNav():[]),
       el('div',{class:'side-h lib-sec'},el('span',{},'Library')),
       el('nav',{class:'nav lib-sec'},viewBtn('drive','Drive','drive'),desk.isWeb?'':viewBtn('folders','Sync','fsync',FS.length),viewBtn('trash','Trash','trash',S.trash.length)),
       el('div',{class:'side-h lib-sec'},el('span',{},'System')),
@@ -513,20 +521,21 @@ const HS={old:['Oldest first','Oldest'],new:['Newest first','Newest'],az:['Name 
 const ARCH=new Set(PREFS.json('arch',[]));
 const saveArch=()=>PREFS.setJson('arch',[...ARCH]);
 let SHOWARCH=false;
-function setArchived(list,v){list.forEach(c=>v?ARCH.add(c):ARCH.delete(c));saveArch();if(!archivedCount())SHOWARCH=false;if(HSEL)HSEL=null;renderSide();toast(`${v?'Archived':'Unarchived'} ${list.length} hub${list.length===1?'':'s'}`,true)}
+function setArchived(list,v){list=list.filter(c=>!isSys(c));list.forEach(c=>v?ARCH.add(c):ARCH.delete(c));saveArch();if(!archivedCount())SHOWARCH=false;if(HSEL)HSEL=null;renderSide();toast(`${v?'Archived':'Unarchived'} ${list.length} hub${list.length===1?'':'s'}`,true)}
 const archivedCount=()=>S.cats.filter(c=>ARCH.has(c)).length;
 /* An empty hub has no item dates, so remember when each hub was first seen/created and group by that. */
 const HTS=PREFS.json('hubts',{});
 const saveHTS=()=>PREFS.setJson('hubts',HTS);
 function hubStamp(c){if(!HTS[c]){HTS[c]=Date.now();saveHTS()}return HTS[c]}
 function hubGroups(){
-  const L=S.cats.filter(c=>SHOWARCH?ARCH.has(c):!ARCH.has(c)).map(c=>{const it=hubItems(c),i=S.cats.indexOf(c);return{c,i,n:it.length,t:it.length?it.reduce((m,x)=>Math.max(m,x.ts||0),0):hubStamp(c)}});
+  const L=S.cats.filter(c=>!isSys(c)&&(SHOWARCH?ARCH.has(c):!ARCH.has(c))).map(c=>{const it=hubItems(c),i=S.cats.indexOf(c);return{c,i,n:it.length,t:it.length?it.reduce((m,x)=>Math.max(m,x.ts||0),0):hubStamp(c)}});
   const num=(a,b)=>a.localeCompare(b,undefined,{numeric:true});
   L.sort({old:(a,b)=>a.i-b.i,new:(a,b)=>b.i-a.i,az:(a,b)=>num(a.c,b.c),za:(a,b)=>num(b.c,a.c),most:(a,b)=>b.n-a.n||a.i-b.i,recent:(a,b)=>b.t-a.t||a.i-b.i}[S.hsrt]||((a,b)=>a.i-b.i));
-  if(S.hgrp!=='act')return[{h:null,list:L}];
+  const pin=SHOWARCH?[]:[{h:null,pinned:true,list:S.cats.filter(isSys).map((c,i)=>({c,i:-1-i,n:hubItems(c).length,t:0}))}];
+  if(S.hgrp!=='act')return[...pin,{h:null,list:L}];
   const order=['Today','Yesterday','This week','This month','Earlier'];
   const gs=order.map(h=>({h,list:L.filter(x=>bucket({ts:x.t})===h)})).filter(g=>g.list.length);
-  return gs}
+  return[...pin,...gs]}
 let MENU=null;
 /* Every dropdown opens DOWNWARD from its anchor, in every view. If the space below is short, the menu scrolls inside
    instead of flipping up (it only nudges up when fewer than 160px are left, so it stays usable). */
@@ -603,6 +612,7 @@ function safeSwap(oldN,newN){
   catch(e){try{if(oldN.parentNode)oldN.parentNode.removeChild(oldN);if(!newN.parentNode&&p.isConnected)p.appendChild(newN)}catch(_){}return false}}
 window.safeSwap=safeSwap;
 function startRename(c){
+  if(isSys(c)){toast(c+' is a GTD system hub and can’t be renamed');return}
   S.renaming=null;renderSide();
   const row=[...document.querySelectorAll('#side .cat[data-hub]')].find(r=>r.dataset.hub===c);if(!row)return;
   const inp=el('input',{class:'cat-in',value:c,spellcheck:'false','aria-label':'Hub name'});
@@ -618,18 +628,19 @@ function commitRename(c,n){
     .then(ok=>{if(ok){if(HTS[c]){HTS[n]=HTS[c];delete HTS[c];saveHTS()}moveHubColor(c,n);if(ARCH.delete(c)){ARCH.add(n);saveArch()}render()}})
 }
 async function delHub(c){   // empty hubs vanish at once; a hub with items asks first
+  if(isSys(c)){toast(c+' is a GTD system hub and can’t be deleted');return}
   const n=hubItems(c).length;
   if(n&&!await ask({title:`Delete “${c}”?`,msg:`This hub and its ${n} active item${n===1?'':'s'} will be removed. Items already in Trash will stay there and restore to Misplaced.`,ok:'Delete',input:false,danger:true}))return;
   const i=S.cats.indexOf(c),next=S.cats[i+1]||S.cats[i-1]||'';
   mutate('delcat',{name:c,purge:true},()=>{S.items=S.items.filter(x=>x.cat!==c);S.cats=S.cats.filter(x=>x!==c);if(S.cat===c)openHub(next)})}
 /* WhatsApp-style multi-select of hubs: right-click > Select, tick more, Delete from the bar. */
 let HSEL=null;
-function hubSelStart(c){HSEL=new Set(c?[c]:[]);renderSide()}
+function hubSelStart(c){HSEL=new Set(c&&!isSys(c)?[c]:[]);if(!HSEL.size)HSEL=null;renderSide()}
 function hubSelEnd(){HSEL=null;renderSide()}
-function hubSelToggle(c){if(!HSEL)return;HSEL.has(c)?HSEL.delete(c):HSEL.add(c);if(!HSEL.size)HSEL=null;renderSide()}
+function hubSelToggle(c){if(!HSEL||isSys(c))return;HSEL.has(c)?HSEL.delete(c):HSEL.add(c);if(!HSEL.size)HSEL=null;renderSide()}
 async function hubSelDelete(){
   if(!HSEL||!HSEL.size)return;
-  const names=[...HSEL];
+  const names=[...HSEL].filter(c=>!isSys(c));if(!names.length)return;
   const n=names.reduce((a,c)=>a+hubItems(c).length,0);
   if(!await ask({title:`Delete ${names.length} hub${names.length===1?'':'s'}?`,msg:n?`These hubs and their ${n} active item${n===1?'':'s'} will be removed. Items already in Trash will stay there and restore to Misplaced.`:'These hubs are empty and will be removed.',ok:'Delete',input:false,danger:true}))return;
   HSEL=null;
@@ -638,14 +649,14 @@ async function hubSelDelete(){
     await mutate('delcat',{name:c,purge:true},()=>{S.items=S.items.filter(x=>x.cat!==c);S.cats=S.cats.filter(x=>x!==c);if(S.cat===c)openHub(next)})}
   renderSide();toast(`Deleted ${names.length} hub${names.length===1?'':'s'}`,true)}
 function hubSelBar(){
-  const n=HSEL.size,all=S.cats.every(c=>HSEL.has(c));
+  const n=HSEL.size,all=S.cats.filter(c=>!isSys(c)).every(c=>HSEL.has(c));
   return el('div',{class:'hsel-bar'},
     el('button',{class:'hsel-x',type:'button',title:'Cancel selection','aria-label':'Cancel selection',onclick:hubSelEnd},icon('x',16)),
     el('b',{},`${n} selected`),el('span',{class:'sp'}),
-    el('button',{class:'hsel-all',type:'button',onclick:()=>{all?HSEL.clear():S.cats.forEach(c=>HSEL.add(c));if(!HSEL.size)HSEL=null;renderSide()}},all?'Clear':'Select all'),
+    el('button',{class:'hsel-all',type:'button',onclick:()=>{all?HSEL.clear():S.cats.forEach(c=>{if(!isSys(c))HSEL.add(c)});if(!HSEL.size)HSEL=null;renderSide()}},all?'Clear':'Select all'),
     el('button',{class:'hsel-all',type:'button',title:'Archive selected hubs',onclick:()=>setArchived([...HSEL],![...HSEL].every(c=>ARCH.has(c)))},icon('archive',15),[...HSEL].every(c=>ARCH.has(c))?'Unarchive':'Archive'),el('button',{class:'hsel-del',type:'button',title:'Delete selected hubs',onclick:hubSelDelete},icon('trash',15),'Delete'))}
 addEventListener('keydown',e=>{if(e.key==='Escape'&&HSEL&&!document.querySelector('dialog[open]'))hubSelEnd()});
-const hubMenuItems=c=>[
+const hubMenuItems=c=>isSys(c)?[{label:'Open hub',icon:'hub',run:()=>openHub(c)},{label:'Change color',icon:'palette',run:r=>showHubPalette(c,r)}]:[
   {label:'Select',icon:'check',run:()=>hubSelStart(c)},{label:ARCH.has(c)?'Unarchive':'Archive',icon:'archive',run:()=>setArchived([c],!ARCH.has(c))},{label:'Open hub',icon:'hub',run:()=>openHub(c)},
   {label:'Rename',icon:'edit',run:()=>startRename(c)},
   {label:'Change color',icon:'palette',run:r=>showHubPalette(c,r)},
@@ -657,9 +668,9 @@ function hubBtn(c){
     pv=!last?'No items yet':last.type==='image'?'\u{1F4F7} Photo':last.type==='file'?'\u{1F4C4} '+(last.name||'File'):(String(last.comment||last.text||'').replace(/\s+/g,' ').trim().slice(0,90)||'Snippet'),
     lt=last&&last.ts?new Date(last.ts):null,
     tm=lt?(lt.toDateString()===new Date().toDateString()?lt.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):lt.toLocaleDateString([],{month:'short',day:'numeric'})):'';
-  return el('div',{class:'cat'+(on?' on':'')+(HSEL&&HSEL.has(c)?' hsel':'')+(hubItems(c).length?'':' is-empty'),'data-hub':c,style:'--cc:'+catColor(c),tabindex:0,'aria-haspopup':'menu',title:S.sideCollapsed?c:'Double-click to rename',onclick:()=>HSEL?hubSelToggle(c):openHub(c),ondblclick:()=>{if(!HSEL)startRename(c)},onkeydown:e=>e.key==='Enter'&&(HSEL?hubSelToggle(c):openHub(c)),oncontextmenu:e=>showContextMenu(e,c,hubMenuItems(c))},
-    el('i',{class:'dot'}),el('span',{class:'av','aria-hidden':'true'},HSEL&&HSEL.has(c)?icon('check',20):(c.trim()[0]||'?').toUpperCase()),el('span',{class:'hn'},c),el('span',{class:'hpv'},pv),el('span',{class:'htm'},tm),hubItems(c).length?el('small',{},hubItems(c).length):el('small',{class:'empty-tag'},'Empty'),
-    el('button',{class:'cx',title:'Delete hub','aria-label':'Delete hub',onclick:e=>{e.stopPropagation();delHub(c)}},icon('x',13)))}
+  return el('div',{class:'cat'+(isSys(c)?' sys-hub':'')+(on?' on':'')+(HSEL&&HSEL.has(c)?' hsel':'')+(hubItems(c).length?'':' is-empty'),'data-hub':c,style:'--cc:'+catColor(c),tabindex:0,'aria-haspopup':'menu',title:S.sideCollapsed?c:isSys(c)?c+' · pinned GTD hub':'Double-click to rename',onclick:()=>HSEL?hubSelToggle(c):openHub(c),ondblclick:()=>{if(!HSEL)startRename(c)},onkeydown:e=>e.key==='Enter'&&(HSEL?hubSelToggle(c):openHub(c)),oncontextmenu:e=>showContextMenu(e,c,hubMenuItems(c))},
+    el('i',{class:'dot'}),el('span',{class:'av','aria-hidden':'true'},HSEL&&HSEL.has(c)?icon('check',20):(c.trim()[0]||'?').toUpperCase()),el('span',{class:'hn'},c),el('span',{class:'hpv'},pv),el('span',{class:'htm'},tm),isSys(c)?el('span',{class:'hcnt'},hubItems(c).length?el('small',{},hubItems(c).length):'',el('span',{class:'hpin',title:'Pinned','aria-label':'Pinned'},icon('pin',15))):(hubItems(c).length?el('small',{},hubItems(c).length):el('small',{class:'empty-tag'},'Empty')),
+    isSys(c)?'':el('button',{class:'cx',title:'Delete hub','aria-label':'Delete hub',onclick:e=>{e.stopPropagation();delHub(c)}},icon('x',13)))}
 
 /* Pin / unpin always acts on the LIVE item. Cards are cached by content, so a card's closure can hold an old copy of the item
    (replaced by the server's reply); flipping that stale copy was why Unpin did nothing. */
@@ -955,7 +966,8 @@ function card(it,T){
       (it.type==='text'||it.type==='rich')?{label:it.comment?'Edit comment':'Add comment',icon:'edit',run:async()=>{
         const comment=await ask({title:it.comment?'Edit snippet comment':'Add snippet comment',label:'Comment or label',value:it.comment||'',ok:'Save'});
         if(comment!==null)mutate('update',{id:it.id,patch:{comment}},()=>{it.comment=comment})}}:null,
-      (isFile||isImg)?{label:'Move to Drive folder…',icon:'folder',run:()=>openDriveMovePicker(it)}:null]);
+      (isFile||isImg)?{label:'Move to Drive folder…',icon:'folder',run:()=>openDriveMovePicker(it)}:null,
+      ...(window.gtdMenu?gtdMenu(it):[])]);
     A.push('-',{label:'Delete',icon:'trash',danger:true,run:()=>softDel(it)});
     return A};
   const kebab=it.pending?'':el('button',{class:'kebab',type:'button',title:'More actions','aria-label':'More actions','aria-haspopup':'menu',onclick:e=>{e.stopPropagation();const b=e.currentTarget,r=b.getBoundingClientRect();
@@ -965,7 +977,9 @@ function card(it,T){
     el('label',{class:'item-select',title:'Select item',onclick:e=>e.stopPropagation(),onmousedown:e=>e.stopPropagation()},check),
     el('span',{class:'tbadge t-'+kindC},icon(kindC==='link'?'link':kindC==='audio'?'mic':kindC==='snippet'?'code':TI[it.type],14)),
     it.pinned?el('span',{class:'pinmark',title:'Pinned'},icon('pin',12)):'',
+    window.gtdCheck?gtdCheck(it):'',
     el('span',{class:'tlabel'},it.comment||kindOf2(it)),
+    window.gtdChips?gtdChips(it):'',
     it.dev?el('span',{class:'devchip',title:'Sent from '+it.dev},it.dev):'',
     el('span',{class:'ago'+(it.pending||it.qid?'':' ago-off'),'data-ts':it.ts,title:new Date(it.ts).toLocaleString()},it.qid?pendingBadge(it):it.pending?(it.pct!=null?it.pct+'%':'saving…'):ago(T?(it.deletedAt||it.ts):it.ts)),
     folded?el('span',{class:'peekline'},foldLine(it)):el('span',{class:'sp'}),
@@ -981,7 +995,7 @@ function card(it,T){
     ib('pin',it.pinned?'Unpin':'Pin',()=>togglePin(it.id),it.pinned?'on':''),
     el('i',{class:'act-sep','aria-hidden':'true'}),
     ib('trash','Move to Trash',()=>softDel(it),'del'));
-  root=el('div',{class:'item k-'+kindC+(folded?' folded':'')+(multi||(editable&&(it.text||'').length>140)?' wide':'')+(it.pinned?' pinned':'')+(it.pending?' pending':'')+(it.qid?' queued':'')+(T?' trash-item'+(S.trashSelected.has(it.id)?' selected':''):''),'aria-haspopup':'menu','data-id':it.id},head,box||'',it.pending?'':bar,it.pending&&window.UP?waUp(it):'',it.pending&&it.pct!=null?el('div',{class:'ring',style:'--p:'+it.pct,role:'progressbar','aria-label':'Uploading','aria-valuemin':'0','aria-valuemax':'100','aria-valuenow':String(it.pct)},it.pct+'%'):'');
+  root=el('div',{class:'item k-'+kindC+(folded?' folded':'')+(multi||(editable&&(it.text||'').length>140)?' wide':'')+(it.pinned?' pinned':'')+(window.gtdClass?gtdClass(it):'')+(it.pending?' pending':'')+(it.qid?' queued':'')+(T?' trash-item'+(S.trashSelected.has(it.id)?' selected':''):''),'aria-haspopup':'menu','data-id':it.id},head,box||'',it.pending?'':bar,it.pending&&window.UP?waUp(it):'',it.pending&&it.pct!=null?el('div',{class:'ring',style:'--p:'+it.pct,role:'progressbar','aria-label':'Uploading','aria-valuemin':'0','aria-valuemax':'100','aria-valuenow':String(it.pct)},it.pct+'%'):'');
   previewTrigger(root.querySelector('.tbadge'),it);   // saving / queued items preview too
   /* hover preview lives on the type icon only; double-click the label to rename it */
   const labelEl=root.querySelector('.tlabel');
@@ -1779,7 +1793,7 @@ function paintVHead(){
     const comment=e.target.value.trim();
     mutate('update',{id:it.id,patch:{comment}},()=>{it.comment=comment});
   }}):'';
-  const category=VM.readOnly?el('span',{class:'vchip'},it.cat||'General'):catPill(it);
+  const category=VM.readOnly?el('span',{class:'vchip'},it.cat||'Inbox'):catPill(it);
   const head=el('div',{class:'vhead'},
     el('span',{class:'tbadge t-'+(it.type==='rich'?'text':it.type)},icon(TI[it.type],14)),
     el('b',{class:'vkind'},it.type==='file'||it.type==='image'?it.name:kindOf2(it)),
@@ -1997,7 +2011,7 @@ desk.onQuickPreview&&desk.onQuickPreview(id=>buildQuickPreview(id));
 /* Warm every hub's newest items as soon as they exist (added here, synced from another device, or loaded at startup): thumbnails, full-size previews and rendered text peeks are all ready in the main process before the popup is ever hovered. */
 const qwarm=new Set(),qqueue=[];let qrun=false;
 function warmQuick(){
-  const by={};for(const it of HI()){if(it.pending)continue;(by[it.cat||'General']=by[it.cat||'General']||[]).push(it)}
+  const by={};for(const it of HI()){if(it.pending)continue;(by[it.cat||'Inbox']=by[it.cat||'Inbox']||[]).push(it)}
   for(const c in by)for(const[i,it]of by[c].sort((x,y)=>(y.ts||0)-(x.ts||0)).slice(0,6).entries()){
     if(it.type==='image'&&i>2)continue;   // full-size images are heavy to fetch: only the newest three per hub
     const key=it.id+'|'+(it.ts||0)+'|'+(it.text||'').length+'|'+(it.html||'').length+'|'+(it.name||'');

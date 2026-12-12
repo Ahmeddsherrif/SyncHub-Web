@@ -33,7 +33,7 @@ function buildZip(entries){
 const HUB_ARCHIVE_MANIFEST='synchub-export.json';
 const HUB_ARCHIVE_LIMIT=100*1024*1024;
 function archiveMetadata(it){
-  const record={id:it.id,type:it.type,cat:it.cat||'General',ts:it.ts||Date.now()};
+  const record={id:it.id,type:it.type,cat:it.cat||'Inbox',ts:it.ts||Date.now()};
   ['text','html','title','comment','lang','name','mime','size'].forEach(key=>{if(it[key]!==undefined)record[key]=it[key]});
   if(it.pinned)record.pinned=true;
   return record}

@@ -42,7 +42,7 @@ function renderTrash(){
     const age=Math.max(0,Math.floor((Date.now()-(it.deletedAt||Date.now()))/864e5));
     return age===0?'Today':age===1?'Yesterday':age<7?'This week':age<30?'This month':'Earlier'
   };
-  const groupOf=it=>S.trashGroup==='hub'?(it.cat||'General'):S.trashGroup==='type'?typeName(it):S.trashGroup==='date'?deletedGroup(it):'Deleted items';
+  const groupOf=it=>S.trashGroup==='hub'?(it.cat||'Inbox'):S.trashGroup==='type'?typeName(it):S.trashGroup==='date'?deletedGroup(it):'Deleted items';
   const groupOrder=S.trashGroup==='date'?['Today','Yesterday','This week','This month','Earlier']:
     S.trashGroup==='type'?['Snippets','Text','Rich text','Links','Images','Files']:null;
   const grouped=new Map();
@@ -165,7 +165,7 @@ function openTrashPurgeDialog(all=false,only=null){
   list.replaceChildren(...items.map(it=>el('label',{class:'trash-purge-row','data-purge-id':it.id},
     el('input',{type:'checkbox',value:it.id,checked:true,onchange:updateTrashPurgeSelection}),
     el('span',{class:'trash-purge-item'},el('b',{},trashTitle(it)),
-      el('small',{},`${it.cat||'General'} · ${kind(it)} · deleted ${ago(it.deletedAt||it.ts)}`)))));
+      el('small',{},`${it.cat||'Inbox'} · ${kind(it)} · deleted ${ago(it.deletedAt||it.ts)}`)))));
   $('#trash-purge-select-all').onchange=e=>{list.querySelectorAll('input[type="checkbox"]').forEach(c=>{c.checked=e.target.checked});updateTrashPurgeSelection()};
   $('#trash-purge-cancel').onclick=()=>dialog.close();
   $('#trash-purge-confirm').onclick=()=>{
