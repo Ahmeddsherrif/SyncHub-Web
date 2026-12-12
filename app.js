@@ -1,6 +1,6 @@
 'use strict';
 const $=s=>document.querySelector(s);
-const S={view:'hub',items:[],trash:[],trashSelected:new Set(),selected:new Set(),cats:['General'],cat:localStorage.getItem('sh_hub')||'General',grp:'date',srt:'new',trashType:localStorage.getItem('sh_trash_type')||'all',trashGroup:localStorage.getItem('sh_trash_group')||'date',trashSort:localStorage.getItem('sh_trash_sort')||'new',renaming:null,hgrp:({none:'none',act:'act'})[localStorage.getItem('sh_hgrp')]||'act',hsrt:localStorage.getItem('sh_hsrt')||'old',type:'all',q:'',ver:null,busy:0,hold:0,seq:0,dseq:0,authFail:false,sideCollapsed:localStorage.getItem('sh_side_collapsed')==='1'};
+const S={dev:'',view:'hub',items:[],trash:[],trashSelected:new Set(),selected:new Set(),cats:['General'],cat:localStorage.getItem('sh_hub')||'General',grp:'date',srt:'new',trashType:localStorage.getItem('sh_trash_type')||'all',trashGroup:localStorage.getItem('sh_trash_group')||'date',trashSort:localStorage.getItem('sh_trash_sort')||'new',renaming:null,hgrp:({none:'none',act:'act'})[localStorage.getItem('sh_hgrp')]||'act',hsrt:localStorage.getItem('sh_hsrt')||'old',type:'all',q:'',ver:null,busy:0,hold:0,seq:0,dseq:0,authFail:false,sideCollapsed:localStorage.getItem('sh_side_collapsed')==='1'};
 const COMPACT_KEY='sh_compact';
 const MOBILE=matchMedia('(max-width:720px)');
 document.body.classList.toggle('compact',localStorage.getItem(COMPACT_KEY)==='1');
@@ -222,8 +222,9 @@ function pendingQueueCount(){
   catch(e){SY.err='Could not read the pending sync queue: '+e.message;return-1}}
 
 /* ---------- Hub data ---------- */
+const GONE=new Set();   // ids deleted here whose server delete is still pending: a stale list from another device/poll must not resurrect them
 function apply(j){
-  if(j.items){const tmp=S.items.filter(i=>i.pending&&!j.items.some(x=>x.id===i.id));S.items=[...tmp,...j.items];S.cats=j.cats;S.ver=j.ver;if(!S.cats.includes(S.cat))S.cat=S.cats[0]||'';if(S.view==='trash')loadTrash(true)}
+  if(j.items){const seen=new Set();j.items=j.items.filter(x=>!GONE.has(x.id)&&!(x.id&&seen.has(x.id)&&1)&&(seen.add(x.id),true));const tmp=S.items.filter(i=>i.pending&&!j.items.some(x=>x.id===i.id));S.items=[...tmp,...j.items];S.cats=j.cats;S.ver=j.ver;if(!S.cats.includes(S.cat))S.cat=S.cats[0]||'';if(S.view==='trash')loadTrash(true)}
   render()}
 function apiActionError(error,feature,action){
   return /Unknown action/i.test(error.message||'')
@@ -231,16 +232,17 @@ function apiActionError(error,feature,action){
     :error.message||'Unknown error'}
 const TRASH_ACTS=new Set(['del','bulkdel','restore','delcat']);
 async function mutate(action,body,opt){   // optimistic: show the change now, reconcile with the server after
+  const gone=action==='del'&&body&&body.id?[body.id]:action==='bulkdel'&&body&&Array.isArray(body.ids)?body.ids:[];gone.forEach(id=>GONE.add(id));
   if(opt){opt();render()}
   const my=++S.seq;S.busy++;
-  try{const j=await api(action,body);if(my===S.seq)apply(j);if(TRASH_ACTS.has(action))loadTrash(true);return true}
-  catch(e){toast(apiActionError(e,action==='bulkdel'?'Bulk Trash':'This action',action));if(opt){try{apply(await api('list'))}catch(x){}}return false}
+  try{const j=await api(action,body);gone.forEach(id=>GONE.delete(id));if(my===S.seq)apply(j);if(TRASH_ACTS.has(action))loadTrash(true);return true}
+  catch(e){gone.forEach(id=>GONE.delete(id));toast(apiActionError(e,action==='bulkdel'?'Bulk Trash':'This action',action));if(opt){try{apply(await api('list'))}catch(x){}}return false}
   finally{S.busy--}}
 async function poll(){
   if(S.busy||S.hold||S.authFail||(document.hidden&&!window.desk)||!SET.connected)return;
   try{
     if(S.view==='drive'&&!document.hidden){const d=await api('dlist',{id:D.id,cur:D.id},{bg:true});if(S.busy)return;D.cache[d.id]=d;if(JSON.stringify(d)!==D.sig)setDrive(d)}
-    else{const{ver}=await api('ping',{},{bg:true});await flush();if(S.busy)return;if(ver!==S.ver)apply(await api('list',{},{bg:true}))}
+    else{const{ver}=await api('ping',{},{bg:true});await flush();if(S.busy)return;if(ver!==S.ver){const j=await api('list',{},{bg:true});if(S.busy||S.hold)return;apply(j)}}
   }catch(e){if(/passcode|Too many/i.test(e.message))S.authFail=true}}
 let rtLive=false;   // true while the realtime push connection is up: polling then only runs as a slow safety net
 async function rtKick(v,tries){
@@ -248,7 +250,7 @@ async function rtKick(v,tries){
   if(S.view!=='drive'&&v&&v===S.ver)return;                       // our own change, or another device's non-snippet change
   if(S.busy||S.hold){if((tries||0)<20)setTimeout(()=>rtKick(v,(tries||0)+1),250);return}
   if(S.view==='drive'&&!document.hidden)return poll();
-  try{await flush();if(S.busy)return;apply(await api('list',{},{bg:true}))}catch(e){if(/passcode|Too many/i.test(e.message))S.authFail=true}}
+  try{await flush();if(S.busy)return;const j=await api('list',{},{bg:true});if(S.busy||S.hold){setTimeout(()=>rtKick(null,20),1500);return}apply(j)}catch(e){if(/passcode|Too many/i.test(e.message))S.authFail=true}}
 if(window.desk&&desk.onRealtime)desk.onRealtime(on=>{rtLive=!!on;paintSync();if(on)rtKick(null)});
 if(window.desk&&desk.onSignal)desk.onSignal(v=>{bump();rtKick(v)});
 let idle=0;const bump=()=>{idle=0};['pointerdown','keydown','paste'].forEach(e=>addEventListener(e,bump,true));
@@ -489,7 +491,7 @@ function renderSide(){
   mlFilter();if(hadML)ML.inp.focus();
   $('#side').classList.toggle('collapsed',S.sideCollapsed&&!MOBILE.matches)}
 function viewBtn(v,l,ic,n){return el('button',{class:'navbtn'+(S.view===v?' on':''),title:l,onclick:()=>{if(v!=='hub')S.selected.clear();if(S.view!==v){S.q='';$('#q').value=''}S.view=v;render();if(v==='drive')driveGo(D.id);if(v==='folders')desk.sync.list().then(x=>{FS=x;render()});if(v==='trash')loadTrash();if(v==='logs'){LOGS.follow=true;syncFollow();loadLogs()}}},icon(ic,18),el('span',{class:'nav-label'},l),n?el('span',{class:'n'+(v==='folders'&&FS.some(f=>f.status==='error')?' bad':'')},n):'')}
-function openHub(c){c=c||'';ML.inp.value='';S.view='hub';S.cat=c;S.type='all';S.q='';S.selected.clear();$('#q').value='';localStorage.setItem('sh_hub',c);render()}
+function openHub(c){c=c||'';ML.inp.value='';S.view='hub';S.cat=c;S.type='all';S.dev='';S.q='';S.selected.clear();$('#q').value='';localStorage.setItem('sh_hub',c);render()}
 /* ---- group / sort for the hub list ---- */
 const HG={none:['No grouping','None'],act:['By date','Date']};
 const HS={old:['Oldest first','Oldest'],new:['Newest first','Newest'],az:['Name A to Z','A–Z'],za:['Name Z to A','Z–A'],most:['Most items','Largest'],recent:['Recently active','Recent']};
@@ -730,7 +732,15 @@ function renderHub(){
   const q=S.q.trim(),query=parseHubSearch(q),tm=(i,t)=>t==='all'||(t==='text'&&(i.type==='text'||i.type==='rich')&&!isLinkItem(i)&&!(i.type==='text'&&isSnippet(i.text||'')))||(t==='snippet'&&i.type==='text'&&!isLinkItem(i)&&isSnippet(i.text||''))||(t==='link'&&isLinkItem(i))||(t==='audio'&&window.isAudioItem&&isAudioItem(i))||(t!=='text'&&t!=='link'&&t!=='audio'&&t!=='snippet'&&i.type===t),scope=(query.filters.hub||S.allHubs)?HI():HI().filter(i=>i.cat===S.cat),base=scope.filter(i=>matchesHubSearch(i,query));
   const cnt=t=>base.filter(i=>tm(i,t)).length;
   $('#chips').replaceChildren(...[['all','All','hub'],['text','Text','text'],['snippet','Snippets','code'],['link','Links','link'],['image','Images','image'],['audio','Audio','mic'],['file','Files','file']].map(([k,l,ic])=>el('button',{class:'ct-'+k+(S.type===k?' on':''),onclick:()=>{S.type=k;S.selected.clear();render()}},icon(ic,14),l,el('small',{},cnt(k)))));
-  const list=base.filter(i=>tm(i,S.type)).sort(sorter());
+  /* sender filter: one chip per device that sent items in this scope */
+  const sndr=$('#senders');
+  if(sndr){const names=[...new Set(base.map(i=>i.dev||''))].sort((a,b)=>a.localeCompare(b));
+    if(S.dev&&!names.includes(S.dev==='\u0000'?'':S.dev))S.dev='';
+    const sc=d=>base.filter(i=>(i.dev||'')===d).length;
+    sndr.replaceChildren(...(names.length>1||names.some(Boolean)?[el('button',{class:'snd'+(!S.dev?' on':''),type:'button',onclick:()=>{S.dev='';S.selected.clear();render()}},'Everyone',el('small',{},base.length)),...names.map(d=>el('button',{class:'snd'+(S.dev===d&&d?' on':''),type:'button',title:d||'Saved before device names existed',onclick:()=>{S.dev=d||'\u0000';S.selected.clear();render()}},d||'Older',el('small',{},sc(d))))]:[]));
+    sndr.querySelectorAll('.snd').forEach((b,i)=>{if(i>0&&S.dev==='\u0000'&&names[i-1]==='')b.classList.add('on')});
+    if(!sndr.children.length)sndr.replaceChildren(el('p',{class:'snd-none'},'No sender info yet. New snippets are tagged with the device name once Code.gs is redeployed and a name is set in Settings.'))}
+  const list=base.filter(i=>tm(i,S.type)&&(!S.dev||(S.dev==='\u0000'?!i.dev:i.dev===S.dev))).sort(sorter());
   $('#select-visible').onclick=()=>{if(list.length&&list.every(it=>S.selected.has(it.id)))list.forEach(it=>S.selected.delete(it.id));else list.forEach(it=>S.selected.add(it.id));keepScroll(render)};
   $('#select-visible').hidden=!list.length;
   $('#select-visible').textContent=list.length&&list.every(it=>S.selected.has(it.id))?'Clear selection':'Select visible';
@@ -747,7 +757,7 @@ function renderHub(){
   /* Chat layout: oldest at the top, newest right above the composer. Pinned items stay in place (WhatsApp style) and show in the pin banner. */
   const chatOrder=order.slice().reverse();
   const secs=chatOrder.filter(b=>groups[b]).map(b=>el('section',{class:'sec'},S.grp==='none'?'':el('h3',{},b,el('small',{},groups[b].length)),el('div',{class:'grid'},groups[b].slice().reverse())));
-  const feed=$('#grid'),hubKey=S.cat+'|'+S.type+'|'+S.q+'|'+S.allHubs,atBottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<120,stick=!holdStick&&(atBottom||chatStick||feed.dataset.hub!==hubKey);
+  const feed=$('#grid'),hubKey=S.cat+'|'+S.type+'|'+S.dev+'|'+S.q+'|'+S.allHubs,atBottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<120,stick=!holdStick&&(atBottom||chatStick||feed.dataset.hub!==hubKey);
   feed.dataset.hub=hubKey;chatStick=false;
   $('#grid').replaceChildren(...(secs.length?secs:[el('div',{class:'empty'},
     el('div',{class:'big'},icon(SET.connected?'hub':'gear',26)),
@@ -936,6 +946,7 @@ function card(it,T){
     el('span',{class:'tbadge t-'+kindC},icon(kindC==='link'?'link':kindC==='audio'?'mic':kindC==='snippet'?'code':TI[it.type],14)),
     it.pinned?el('span',{class:'pinmark',title:'Pinned'},icon('pin',12)):'',
     el('span',{class:'tlabel'},it.comment||kindOf2(it)),
+    it.dev?el('span',{class:'devchip',title:'Sent from '+it.dev},it.dev):'',
     el('span',{class:'ago'+(it.pending||it.qid?'':' ago-off'),'data-ts':it.ts,title:new Date(it.ts).toLocaleString()},it.qid?pendingBadge(it):it.pending?(it.pct!=null?it.pct+'%':'saving…'):ago(T?(it.deletedAt||it.ts):it.ts)),
     folded?el('span',{class:'peekline'},foldLine(it)):el('span',{class:'sp'}),
     it.pending||it.qid?'':el('time',{class:'stamp',datetime:new Date(it.ts).toISOString(),title:new Date(it.ts).toLocaleString()},sentTime(T?(it.deletedAt||it.ts):it.ts)),
@@ -1278,14 +1289,15 @@ function placeCaretAtScroll(ta,top){           // caret starts on the first line
   ta.setSelectionRange(off,off)}
 function linkify(t){return t.split(/(https?:\/\/[^\s<>"]+)/g).map((x,i)=>i%2?el('a',{href:x,target:'_blank',rel:'noopener',style:'color:var(--acc)'},x):x)}
 function softDel(it){
-  const i=S.items.findIndex(item=>item.id===it.id);if(i<0)return;const deleted=S.items[i];S.items.splice(i,1);S.hold++;S.trash=[{...deleted,deletedAt:Date.now(),optimistic:true},...S.trash.filter(x=>x.id!==deleted.id)];render();
+  const i=S.items.findIndex(item=>item.id===it.id);if(i<0)return;const deleted=S.items[i];S.items.splice(i,1);S.hold++;GONE.add(deleted.id);S.trash=[{...deleted,deletedAt:Date.now(),optimistic:true},...S.trash.filter(x=>x.id!==deleted.id)];render();
   const t=$('#toast');let tm;const done=()=>{t.classList.remove('show');t.style.pointerEvents='';S.hold--};
   clearTimeout(toast.t);
-  t.replaceChildren('Moved to Trash',el('button',{onclick:()=>{clearTimeout(tm);done();S.trash=S.trash.filter(x=>x.id!==deleted.id);if(!S.items.some(item=>item.id===deleted.id))S.items.splice(Math.min(i,S.items.length),0,deleted);render()}},'Undo'));
+  t.replaceChildren('Moved to Trash',el('button',{onclick:()=>{clearTimeout(tm);done();GONE.delete(deleted.id);S.trash=S.trash.filter(x=>x.id!==deleted.id);if(!S.items.some(item=>item.id===deleted.id))S.items.splice(Math.min(i,S.items.length),0,deleted);render()}},'Undo'));
   t.classList.add('show');t.style.pointerEvents='auto';
   tm=setTimeout(async()=>{
     done();
     const ok=await mutate('del',{id:deleted.id});
+    GONE.delete(deleted.id);
     if(!ok){
       S.trash=S.trash.filter(x=>x.id!==deleted.id);
       if(!S.items.some(item=>item.id===deleted.id))S.items.splice(Math.min(i,S.items.length),0,deleted);
@@ -1897,7 +1909,7 @@ function syncRtSame(){const same=$('#rtsame').checked,i=$('#rtsecret');i.disable
 $('#rtsame').onchange=syncRtSame;
 async function openCfg(){
   SET=await desk.getSettings();loadRt();$('#url').value=SET.url;$('#pw').value='';setPasswordVisible(false);$('#pw').placeholder=SET.connected?'Saved. Leave blank to keep it':'';
-  $('#o_enter_save').checked=SET.enter_to_save;$('#o_compact').checked=localStorage.getItem(COMPACT_KEY)==='1';$('#o_peek').checked=peekOn();updateComposerSubmitHint();
+  $('#o_device').value=SET.device_name||'';$('#o_enter_save').checked=SET.enter_to_save;$('#o_compact').checked=localStorage.getItem(COMPACT_KEY)==='1';$('#o_peek').checked=peekOn();updateComposerSubmitHint();
   $('#o_ctx').checked=SET.context_menu;$('#o_login').checked=SET.launch_at_startup;$('#o_min').checked=SET.start_minimized;$('#o_mtray').checked=SET.minimize_to_tray;$('#o_ctray').checked=SET.close_to_tray;$('#o_quick').checked=SET.tray_quick_add!==false;$('#o_trayshow').checked=SET.tray_always_visible!==false;setQkey(SET.quick_shortcut||'',SET.quick_shortcut_error||'');$('#log_retention').value=String(SET.log_retention_days);
   $('#startup-folder').disabled=!SET.startup_shortcut_supported;
   $('#startup-status').textContent=!SET.startup_shortcut_supported?'Only available on Windows':SET.startup_error?SET.startup_error:SET.startup_shortcut_exists?'Shortcut is in the Startup folder'+(SET.startup_dev?' (dev build: launches electron with this app folder)':''):SET.launch_at_startup?'Shortcut missing: press Save to recreate it':'Off: turn on "Launch at startup" and Save';
@@ -1907,7 +1919,7 @@ $('#dx').onclick=()=>dlg.close();
 $('#sdnav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(b)sdTab(b.dataset.tab)});
 function sdTab(t){document.querySelectorAll('#sdnav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));document.querySelectorAll('.sd-pane').forEach(p=>p.classList.toggle('on',p.dataset.pane===t))}
 $('#startup-folder').onclick=async()=>{try{const r=await desk.openStartupFolder();$('#startup-status').textContent=r.exists?'Shortcut found in Startup folder':'No shortcut found in Startup folder'}catch(e){toast(e.message)}};
-$('#ds').onclick=async()=>{try{SET=await desk.saveSettings({url:$('#url').value.trim(),pw:$('#pw').value,context_menu:$('#o_ctx').checked,launch_at_startup:$('#o_login').checked,start_minimized:$('#o_min').checked,minimize_to_tray:$('#o_mtray').checked,close_to_tray:$('#o_ctray').checked,tray_quick_add:$('#o_quick').checked,tray_always_visible:$('#o_trayshow').checked,quick_shortcut:$('#o_qkey').dataset.acc||'',enter_to_save:$('#o_enter_save').checked,log_retention_days:Number($('#log_retention').value)});if(SET.startup_error)toast(SET.startup_error);
+$('#ds').onclick=async()=>{try{SET=await desk.saveSettings({device_name:$('#o_device').value.trim(),url:$('#url').value.trim(),pw:$('#pw').value,context_menu:$('#o_ctx').checked,launch_at_startup:$('#o_login').checked,start_minimized:$('#o_min').checked,minimize_to_tray:$('#o_mtray').checked,close_to_tray:$('#o_ctray').checked,tray_quick_add:$('#o_quick').checked,tray_always_visible:$('#o_trayshow').checked,quick_shortcut:$('#o_qkey').dataset.acc||'',enter_to_save:$('#o_enter_save').checked,log_retention_days:Number($('#log_retention').value)});if(SET.startup_error)toast(SET.startup_error);
   {const rtu=$('#rturl').value.trim(),rts=$('#rtsecret').value.trim();
    const same=$('#rtsame').checked;
    if(SET.connected&&rtu&&!same&&!rts&&!RT.pw)throw new Error('Enter a realtime database password, or tick "Same as web app password"');

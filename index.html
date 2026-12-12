@@ -2,7 +2,7 @@
 <html lang="en" class="web">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Sync Hub</title>
 <link rel="icon" type="image/png" href="assets/icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;500;600;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -226,6 +226,7 @@
         <div class="sd-h"><h3>Connection</h3><p>Sync Hub stores everything in your own Google Drive through an Apps Script web app. Your credentials are encrypted for this Windows account and never reach the page.</p></div>
         <div class="sd-status" id="sdstatus"><span class="pulse-dot"></span><span id="sdstatus-t"></span></div>
         <div class="sd-card">
+          <div class="sd-field"><label class="fld" for="o_device">This device's name</label><input id="o_device" maxlength="24" autocomplete="off" placeholder="PC, Laptop, Phone…"><small class="hint">Shown on every snippet and in the shared audit log, so you can tell which device did what</small></div>
           <div class="sd-field"><label class="fld" for="url">Web app link</label><input id="url" placeholder="https://script.google.com/macros/s/…/exec"></div>
           <div class="sd-field"><label class="fld" for="pw">Web app password</label><div class="pw-wrap"><input id="pw" type="password" autocomplete="off"><button id="pw-toggle" class="pw-toggle" type="button" aria-label="Show passcode" aria-pressed="false" title="Show passcode" data-ic="eye"></button></div></div>
         </div>

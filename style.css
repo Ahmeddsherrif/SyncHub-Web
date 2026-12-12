@@ -3272,3 +3272,98 @@ aside .cat small.empty-tag{background:transparent!important;color:var(--mute)!im
 #side .arch-row.back span{flex:1;padding:0!important;font-size:17px!important;font-weight:700!important;letter-spacing:0;color:var(--ink)}
 #side .arch-row:not(.back){box-sizing:border-box;margin:2px 0!important;padding:8px 12px!important}
 #side .arch-row:not(.back)>.ic,#side .arch-row:not(.back)>svg{width:44px!important}
+
+/* ---- mobile fixes (v7): no focus-zoom, readable activity log ---- */
+@media(hover:none) and (pointer:coarse),(max-width:720px){
+  /* the composer / editor "fit" panes set their own !important size from --fs; keep it >=16px so iOS never zooms on focus */
+  .fit:has(textarea),#hub>.composer .hlbox.fit,.hlbox.fit{--fs:16px}
+  #hub>.composer .hlbox.fit .hl,#hub>.composer .hlbox.fit .hlta,#hub>.composer .hlbox.fit .hl-gutter{font-size:16px!important}
+  textarea,.hlta,input:not([type=checkbox]):not([type=radio]):not([type=file]),select,[contenteditable]{font-size:16px!important}
+}
+@media(max-width:720px){
+  .logs-columns,.logs-row{grid-template-columns:18px max(calc(var(--idw,34px) - 8px),38px) 88px 52px minmax(0,1fr);gap:6px;padding-left:10px;padding-right:10px}
+  .logs-columns span:nth-child(5),.logs-row .logs-cat,.logs-row .logs-source{display:none}
+  .logs-row .logs-message{padding-right:8px;min-width:0}
+  .logs-row .logs-row-copy{display:none}
+  .logs-row time,.logs-row .logs-level,.logs-row .logs-id{white-space:nowrap;overflow:hidden;text-overflow:clip}
+  .logs-row .logs-level{font-size:10.5px;letter-spacing:.02em}
+  .logs-detail{margin-left:10px;margin-right:10px;max-width:calc(100vw - 20px)}
+  .logs-detail pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11.5px}
+  .logs-table,.logs-list,#logs-list{overflow-x:hidden}
+}
+
+/* ---- swipe gestures (phones) ---- */
+@media(max-width:720px){
+  #side .cat[data-hub],#grid .item[data-id]{touch-action:pan-y}
+  .swipe-on{position:relative;overflow:hidden}
+  .swipe-on::after{content:attr(data-swl);position:absolute;top:0;bottom:0;width:var(--sx,0);display:flex;align-items:center;justify-content:center;overflow:hidden;white-space:nowrap;font:600 13px system-ui,sans-serif;color:#fff;pointer-events:none;z-index:5;opacity:.95}
+  .swipe-on[data-swipe=left]::after{right:0;background:var(--danger,#e5484d)}
+  .swipe-on[data-swipe=right]::after{left:0;background:var(--acc,#4f7cff)}
+  .swipe-on.swipe-go::after{filter:brightness(.88)}
+  .swipe-on:not([data-swipe])::after{display:none}
+}
+
+/* never zoom on phones: no focus-zoom, no double-tap zoom, and every text field is at least 16px */
+html{touch-action:manipulation;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+@media(hover:none){input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]),textarea,select,[contenteditable],.hlta{font-size:max(16px,1em)!important}}
+
+/* no count badges: they looked like WhatsApp "unread" bubbles but never clear */
+#side .cat>small:not(.empty-tag),.sec>h3>small{display:none!important}
+.navbtn .n:not(.bad){display:none!important}   /* Trash / Archive totals read like unread badges; real error counts (.bad) stay */
+
+/* Hub info header: full width and the same gradient as the panel (was a narrow, darker box) */
+#info>.ip-head,#info .ip-head{align-self:stretch!important;width:100%!important;max-width:none!important;margin:0!important;box-sizing:border-box;
+  background:transparent!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;border:0!important;box-shadow:none!important;
+  padding-top:max(10px,env(safe-area-inset-top,0px))}
+@media(max-width:720px){
+  #info>.ip-head{position:sticky;top:0;z-index:3;
+    background:linear-gradient(180deg,color-mix(in srgb,var(--panel) 94%,var(--acc)) 55%,transparent)!important}
+  #info{padding-top:0!important}
+}
+
+/* iOS anchors its Photo Library / Take Photo / Choose Files sheet to the file input. A display:none input put it in a random spot,
+   so on phones the inputs stay rendered (invisible, 1px) right above the + / camera buttons at the bottom-left. */
+@media(max-width:720px){
+  input#file,input#hub-archive-file,.composer input[type=file]{display:block!important;position:fixed!important;left:28px;bottom:calc(64px + env(safe-area-inset-bottom,0px));width:1px;height:1px;opacity:0;pointer-events:none;z-index:-1;overflow:hidden}
+}
+
+/* device name on snippets */
+.devchip{flex:none;max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 8px;border-radius:999px;font-size:10.5px;font-weight:600;line-height:17px;color:var(--acc);background:color-mix(in srgb,var(--acc) 14%,transparent)}
+
+/* sender filter chips */
+.ip-senders{display:flex;flex-wrap:wrap;gap:6px}
+.ip-senders .snd{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--ink);font-size:13px;font-weight:600;cursor:pointer}
+.ip-senders .snd small{color:var(--mute);font-weight:600}
+.ip-senders .snd.on{background:color-mix(in srgb,var(--acc) 18%,var(--card));border-color:var(--acc);color:var(--acc)}
+.snd-none{margin:0;font-size:12.5px;color:var(--mute);line-height:1.5}
+.chead .devchip{max-width:none!important;overflow:visible!important;text-overflow:clip!important;white-space:nowrap!important;flex:0 0 auto!important}
+.chead .tlabel{min-width:0}
+
+/* phones: `.body pre` gives code a lighter rounded background; with the shrink-wrapped mobile snippet it showed as a box around the text only */
+#hub #grid .item .snippet-view .snippet-code,.body pre.snippet-code,.snippet-view pre{background:transparent!important;border-radius:0!important;box-shadow:none!important}
+#hub #grid .item .snippet-code,#hub #grid .item .snippet-code *{-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none}
+
+/* phones: line the composer up with the message cards (same 8px side gutters) and keep it from overflowing the screen */
+@media(max-width:720px){
+  #hub>.composer{box-sizing:border-box!important;width:auto!important;max-width:calc(100vw - 16px)!important;margin:0 8px calc(8px + env(safe-area-inset-bottom,0px))!important;padding:6px 8px!important;border-radius:28px!important;border:1px solid var(--line)!important;column-gap:6px!important;align-items:center!important}
+  #hub>.composer>.hlbox,#hub>.composer>textarea{min-width:0!important}
+  #hub>.composer #plus,#hub>.composer #cam,#hub>.composer #mic,#hub>.composer #save{margin:0!important;align-self:center!important}
+  #hub{overflow-x:hidden;max-width:100vw}
+}
+
+/* v17 phones: composer is ONE row. [+] [message pill] [camera] [mic|send] share one 44px height and one baseline;
+   multi-line text grows the pill upward while the icons stay pinned to the bottom edge. */
+@media(max-width:720px){
+  #hub>.composer{align-items:end!important;column-gap:4px!important;padding:4px 6px!important}
+  #hub>.composer .row #plus,#hub>.composer .row #cam,#hub>.composer .row #mic,#hub>.composer .row #save,
+  #hub>.composer #plus,#hub>.composer #cam,#hub>.composer #mic,#hub>.composer #save{
+    width:44px!important;height:44px!important;min-height:44px!important;margin:0!important;padding:0!important;
+    align-self:end!important;justify-self:center;box-sizing:border-box}
+  #hub>.composer>.hlbox,#hub>.composer>.hlbox.fit,#hub>.composer>textarea{
+    --py:11px;--lh:22px;box-sizing:border-box!important;align-self:end!important;min-height:44px!important;
+    border:0!important;border-radius:22px!important;margin:0!important}
+  #hub>.composer .hlbox.fit .hlta,#hub>.composer .hlbox.fit .hl,#hub>.composer .hlbox.fit .hl-gutter{
+    padding-top:11px!important;padding-bottom:11px!important;line-height:22px!important;min-height:44px!important;box-sizing:border-box}
+  #hub>.composer .hlbox.fit .hl-gutter{padding-left:12px!important;padding-right:8px!important;border-right:0!important;opacity:.5}
+  #hub>.composer .row #plus .ic,#hub>.composer .row #cam .ic,#hub>.composer .row #mic .ic,#hub>.composer .row #save .ic{display:grid!important;place-items:center;line-height:0}
+}

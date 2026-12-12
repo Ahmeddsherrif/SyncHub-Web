@@ -13,7 +13,9 @@ document.documentElement.classList.add('web');   // hides every [data-desktop] e
     keep();
   };
   keep();
-  const view = () => { const c = load(); return { connected: !!c.url, url: c.url || '', launch_at_startup: false, start_minimized: false, minimize_to_tray: false, close_to_tray: false, enter_to_save: c.enter_to_save !== false, startup_shortcut_supported: false, startup_shortcut_exists: false, context_menu: false, log_retention_days: c.log_retention_days === undefined ? 30 : c.log_retention_days }; };
+  const guessDevice = () => { const u = navigator.userAgent || ''; return /iPhone|Android.*Mobile/i.test(u) ? 'Phone' : /iPad|Tablet|Android/i.test(u) ? 'Tablet' : 'Browser'; };
+  const devName = () => String(load().device_name || guessDevice()).replace(/[^\w .\-]/g, '').trim().slice(0, 24) || 'Browser';
+  const view = () => { const c = load(); return { device_name: devName(), connected: !!c.url, url: c.url || '', launch_at_startup: false, start_minimized: false, minimize_to_tray: false, close_to_tray: false, enter_to_save: c.enter_to_save !== false, rt_same: !!c.rt_same, startup_shortcut_supported: false, startup_shortcut_exists: false, context_menu: false, log_retention_days: c.log_retention_days === undefined ? 30 : c.log_retention_days }; };
   const logs = () => { try { return JSON.parse(localStorage.getItem(LOGKEY)) || []; } catch (e) { return []; } };
   const log = (message, level, kind) => {
     const l = logs(); l.push({ time: new Date().toISOString(), level: level || 'ERROR', source: 'web', kind: kind || 'request', message: String(message) });
@@ -25,7 +27,7 @@ document.documentElement.classList.add('web');   // hides every [data-desktop] e
     const t0 = Date.now();
     try {
       // No Content-Type header => "simple" request, so Apps Script needs no CORS preflight.
-      const r = await fetch(c.url, { method: 'POST', body: JSON.stringify({ pass: c.pw, ...payload }), redirect: 'follow' });
+      const r = await fetch(c.url, { method: 'POST', body: JSON.stringify({ pass: c.pw, dev: devName(), ...payload }), redirect: 'follow' });
       const text = await r.text(); let data;
       try { data = JSON.parse(text); } catch (e) {
         const html = /^\s*(?:<!doctype\s+html|<html\b)/i.test(text);
@@ -109,9 +111,21 @@ document.documentElement.classList.add('web');   // hides every [data-desktop] e
       const c = load();
       if (s.forget) { delete c.url; delete c.pw; }
       else { if (typeof s.url === 'string') c.url = s.url; if (s.pw) c.pw = s.pw; }
+      if (typeof s.device_name === 'string') c.device_name = s.device_name.replace(/[^\w .\-]/g, '').trim().slice(0, 24);
       if (typeof s.enter_to_save === 'boolean') c.enter_to_save = s.enter_to_save;
       if (s.log_retention_days !== undefined) c.log_retention_days = s.log_retention_days;
       store(c); rtStart(); return view();
+    },
+    // Realtime database link + password (same contract as the desktop 'rt:save' handler).
+    rtSave: async (o) => {
+      o = o || {};
+      const c = load(), url = String(o.url || '').trim(), same = !!o.same;
+      const password = same ? c.pw : String(o.password || '');
+      if (url && same && !password) throw new Error('Enter the web app password first.');
+      const r = await call({ action: 'rtconfig', url, password });
+      if (!r || r.error) throw new Error((r && r.error) || 'no response');
+      c.rt_same = same; store(c); rtStart();
+      return { ok: true, needsKey: !!r.needsKey };
     },
     openStartupFolder: async () => { throw new Error('Available in the desktop app only.'); },
     readLogs: async (limit) => { const all = logs(), n = limit || 500; return { entries: all.slice(-n), truncated: all.length > n, count: all.length }; },

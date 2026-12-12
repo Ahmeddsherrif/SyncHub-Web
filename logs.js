@@ -176,10 +176,16 @@ addEventListener('unhandledrejection',e=>{
   const reason=e.reason;
   desk.writeLog(`Renderer unhandled rejection: ${String(reason&&reason.stack||reason)}`)
 });
+/* Shared audit trail: every device's changes ("PC: Moved to Trash — …"), kept on the server so all devices see the same list. */
+async function sharedAudit(){
+  if(!SET.connected)return[];
+  try{const r=await desk.call({action:'auditlist'});if(!r||!Array.isArray(r.audit))return[];
+    return r.audit.map(a=>({time:new Date(a.t).toISOString(),level:'INFO',source:a.dev||'Unknown',kind:'audit',message:`${a.dev||'Unknown'}: ${(ACT_LABELS[a.a]||a.a)}${a.n?' — '+a.n:''}`}))}
+  catch(e){return[]}}
 async function loadLogs(){
   if(LOGS.loading){LOGS.again=true;return}
   LOGS.loading=true;
-  try{const result=await desk.readLogs(LOGS.limit);LOGS.entries=numberLogs(result.entries.slice(-LOGS.limit));LOGS.truncated=!!result.truncated;LOGS.lastLoad=Date.now();renderLogs()}
+  try{const result=await desk.readLogs(LOGS.limit);const shared=await sharedAudit();LOGS.entries=numberLogs([...result.entries,...shared].sort((a,b)=>Date.parse(a.time)-Date.parse(b.time)).slice(-LOGS.limit));LOGS.truncated=!!result.truncated;LOGS.lastLoad=Date.now();renderLogs()}
   catch(e){$('#logs-status').textContent='Could not read logs';$('#logs-status').classList.add('has-errors');$('#logs-entries').replaceChildren(el('div',{class:'logs-empty'},e.message));toast('Could not read application logs: '+e.message)}
   finally{LOGS.loading=false;if(LOGS.again){LOGS.again=false;loadLogs()}}}
 function openLogs(){

@@ -78,15 +78,15 @@ function renderRemotes(){
   if(!FV.rem)return;
   const here=new Set(FS.map(f=>f.remoteId)),names=new Set(FS.map(f=>f.name));
   const avail=(REM.list||[]).filter(r=>!here.has(r.id)&&!names.has(r.name)).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
-  const head=el('div',{class:'frem-h'},allBox,el('b',{},'Available to pull'),el('small',{},REM.loading?'Checking the remote…':REM.err?'Could not reach the remote: '+REM.err:REM.at?'Updated '+ago(REM.at):''),
-    el('button',{type:'button',class:'ib',title:'Refresh','aria-label':'Refresh',onclick:()=>loadRemotes(true)},icon('sync',15)));
   for(const id of [...RSEL])if(!avail.some(r=>r.id===id))RSEL.delete(id);
   const sel=avail.filter(r=>RSEL.has(r.id));
+  const allBox=avail.length?el('label',{class:'dcheck frem-all',title:'Select all'},el('input',{type:'checkbox','aria-label':'Select all remote folders',checked:sel.length===avail.length,onchange:e=>{e.target.checked?avail.forEach(r=>RSEL.add(r.id)):RSEL.clear();renderRemotes()}})):'';
+  const head=el('div',{class:'frem-h'},allBox,el('b',{},'Available to pull'),el('small',{},REM.loading?'Checking the remote…':REM.err?'Could not reach the remote: '+REM.err:REM.at?'Updated '+ago(REM.at):''),
+    el('button',{type:'button',class:'ib',title:'Refresh','aria-label':'Refresh',onclick:()=>loadRemotes(true)},icon('sync',15)));
   const bar=sel.length?el('div',{class:'dbar selectbar'},el('b',{},`${sel.length} selected`),
     el('button',{class:'pri',type:'button',onclick:()=>sel.forEach(pullRemote)},icon('down',15),'Pull'),
     el('button',{type:'button',onclick:()=>trashRemotes(sel)},icon('trash',15),'Delete from Drive'),
     el('button',{type:'button',onclick:()=>{RSEL.clear();renderRemotes()}},'Clear selection')):'';
-  const allBox=avail.length?el('label',{class:'dcheck frem-all',title:'Select all'},el('input',{type:'checkbox','aria-label':'Select all remote folders',checked:sel.length===avail.length,onchange:e=>{e.target.checked?avail.forEach(r=>RSEL.add(r.id)):RSEL.clear();renderRemotes()}})):'';
   const rows=avail.map(r=>{
     const row=el('div',{class:'drow fsrow frem-row'+(RSEL.has(r.id)?' selected':'')},
       DT.check('Select '+r.name,RSEL.has(r.id),e=>{e.target.checked?RSEL.add(r.id):RSEL.delete(r.id);renderRemotes()}),

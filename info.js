@@ -44,7 +44,7 @@ const hero=mk('div','ip-hero hubonly',[av,nm,sub]);scroll.append(hero);
 const allSw=mk('button','ip-switch',[mk('span','',['Search all hubs']),mk('i','ip-sw')]);allSw.type='button';allSw.id='ip-allhubs';allSw.setAttribute('role','switch');
 allSw.onclick=()=>window.toggleAllHubs&&toggleAllHubs();
 const clear=mk('button','ip-clear',['Clear search & filters']);clear.type='button';
-clear.onclick=()=>{S.q='';$i('q').value='';S.type='all';S.allHubs=false;S.selected.clear();render()};
+clear.onclick=()=>{S.q='';$i('q').value='';S.type='all';S.dev='';S.allHubs=false;S.selected.clear();render()};
 const searchSec=section('search','Search','search',[mk('div','ip-top',[$i('searchbox'),allSw,clear])],'ip-searchsec');
 
 function section(key,title,icn,kids,cls,defClosed){
@@ -57,6 +57,8 @@ function section(key,title,icn,kids,cls,defClosed){
 const foldBtn=(label,icn,v,tip)=>{const b=mk('button','ip-fold',[ic(icn,16),mk('span','',[label])]);b.type='button';b.title=tip;b.onclick=()=>{try{keepScroll(()=>foldAll(v))}catch{foldAll(v)}};return b};
 const foldRow=mk('div','ip-foldrow',[mk('div','ip-foldlbl',['Rows']),mk('div','ip-foldbtns',[foldBtn('Fold all','fold',true,'Collapse every item to a single row'),foldBtn('Unfold all','unfold',false,'Expand every item')])]);
 section('types','Show','hub',[$i('chips'),foldRow],'hubonly');
+const sendersBox=mk('div','ip-senders',[]);sendersBox.id='senders';
+section('senders','Sender','hub',[sendersBox],'hubonly');
 const lab=(b,t)=>{b.append(mk('span','',[t]));return b};
 section('transfer','Select & transfer','dl',[$i('select-visible'),lab($i('hub-export'),'Export hub as ZIP'),lab($i('hub-import'),'Import ZIP'),$i('hub-archive-file')],'hubonly',true);
 const rmPic=row('Remove picture','x',()=>setPic(S.cat,null),'ip-rmpic'),
@@ -102,7 +104,7 @@ function swapAnim(){
 /* ---- keep in sync with the app ---- */
 function refresh(){
   info.classList.toggle('is-trash',S.view==='trash');info.classList.toggle('not-hub',S.view!=='hub');
-  const hub=S.view==='hub',name=($i('ptitle')||{}).textContent||'Hub',filt=!!(S.q||S.type!=='all'||S.allHubs);
+  const hub=S.view==='hub',name=($i('ptitle')||{}).textContent||'Hub',filt=!!(S.q||S.type!=='all'||S.dev||S.allHubs);
   if(lastView!==S.view){const first=lastView===null;lastView=S.view;if(!first)swapAnim()}
   info.classList.toggle('not-hub',!hub);info.classList.toggle('is-trash',S.view==='trash');headT.textContent={hub:'Hub info',trash:'Trash',drive:'Drive',folders:'Synced folders',activity:'Sync activity',logs:'Activity log'}[S.view]||'Details';searchSec.classList.toggle('has-q',!!(S.q||'').trim());
   nm.textContent=name;sub.textContent=($i('psub')||{}).textContent||'';

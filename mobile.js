@@ -61,3 +61,50 @@ document.addEventListener('click',e=>{if(!menu.hidden&&!menu.contains(e.target))
 row.prepend(plus);const mic=$i('mic');(mic||$i('save')||row.lastElementChild).before(cam);
 comp.append(menu,camIn);
 })();
+
+/* Swipe gestures on phones.
+   Hubs (chat list): swipe right = archive / unarchive, swipe left = delete.  Items (inside a hub): swipe left = delete only. */
+(()=>{
+const MQ=matchMedia('(max-width:720px)'),side=document.getElementById('side'),grid=document.getElementById('grid');
+if(!side||!grid)return;
+const GO=90,LOCK=10;
+function hScrolls(t,root){for(let n=t;n&&n!==root;n=n.parentElement){if(n.scrollWidth>n.clientWidth+2&&/(auto|scroll)/.test(getComputedStyle(n).overflowX))return true}return false}
+function attach(host,sel,{right,left,ignore}){
+  let st=null;
+  const reset=el=>{if(!el)return;el.classList.remove('swipe-on');el.style.removeProperty('--sx');el.removeAttribute('data-swipe');el.removeAttribute('data-swl')};
+  host.addEventListener('touchstart',e=>{
+    st=null;if(!MQ.matches||e.touches.length!==1)return;
+    const el=e.target.closest(sel);if(!el||!host.contains(el)||(ignore&&ignore(e.target,el)))return;
+    st={el,x:e.touches[0].clientX,y:e.touches[0].clientY,dx:0,lock:''}},{passive:true});
+  host.addEventListener('touchmove',e=>{
+    if(!st)return;const t=e.touches[0],dx=t.clientX-st.x,dy=t.clientY-st.y;
+    if(!st.lock){
+      if(Math.abs(dx)<LOCK&&Math.abs(dy)<LOCK)return;
+      if(Math.abs(dy)>Math.abs(dx)||hScrolls(e.target,st.el)){st=null;return}
+      st.lock='h';st.el.classList.add('swipe-on')}
+    const dir=dx>0?'right':'left',a=dir==='right'?right:left;
+    st.dx=dx;
+    if(!a){st.el.style.setProperty('--sx','0px');st.el.removeAttribute('data-swipe');return}
+    st.el.dataset.swipe=dir;st.el.dataset.swl=a.label(st.el);
+    st.el.style.setProperty('--sx',Math.min(Math.abs(dx),160)+'px');
+    st.el.classList.toggle('swipe-go',Math.abs(dx)>=GO);
+    if(e.cancelable)e.preventDefault()},{passive:false});
+  const end=()=>{
+    if(!st)return;const {el,dx}=st;st=null;
+    const go=Math.abs(dx)>=GO,a=dx>0?right:left;el.classList.remove('swipe-go');
+    if(go&&a){el.dataset.swipeDone='1';setTimeout(()=>{reset(el);delete el.dataset.swipeDone},50);a.run(el)}else reset(el)};
+  host.addEventListener('touchend',end);host.addEventListener('touchcancel',()=>{if(st){reset(st.el);st=null}});
+  /* a swipe must never count as a tap */
+  host.addEventListener('click',e=>{if(e.target.closest('[data-swipe-done]')){e.stopPropagation();e.preventDefault()}},true);
+}
+attach(side,'.cat[data-hub]',{
+  ignore:()=>typeof HSEL!=='undefined'&&!!HSEL,
+  right:{label:el=>ARCH.has(el.dataset.hub)?'Unarchive':'Archive',run:el=>{const c=el.dataset.hub;setArchived([c],!ARCH.has(c))}},
+  left:{label:()=>'Delete',run:el=>delHub(el.dataset.hub)}});
+attach(grid,'.item[data-id]',{
+  ignore:(t,el)=>el.classList.contains('trash-item')||el.classList.contains('pending')||!!t.closest('input,textarea,select,video,audio,[contenteditable]')||S.view==='trash',
+  left:{label:()=>'Delete',run:el=>{const it=S.items.find(x=>x.id===el.dataset.id);if(it)softDel(it)}}});
+})();
+
+/* iOS ignores user-scalable=no for pinch: block pinch and double-tap zoom gestures explicitly */
+['gesturestart','gesturechange','gestureend'].forEach(t=>document.addEventListener(t,e=>e.preventDefault(),{passive:false}));
