@@ -231,7 +231,7 @@ function pendingQueueCount(){
 /* ---------- Hub data ---------- */
 const GONE=new Set();   // ids deleted here whose server delete is still pending: a stale list from another device/poll must not resurrect them
 function apply(j){
-  if(j.items){const seen=new Set();j.items=j.items.filter(x=>!GONE.has(x.id)&&!(x.id&&seen.has(x.id)&&1)&&(seen.add(x.id),true));const tmp=S.items.filter(i=>i.pending&&!j.items.some(x=>x.id===i.id));S.items=[...tmp,...j.items];const missing=GTD_HUBS.filter(h=>!(j.cats||[]).includes(h)&&!sysAsked.has(h));S.cats=normCats(j.cats);S.ver=j.ver;if(missing.length){missing.forEach(h=>sysAsked.add(h));setTimeout(async()=>{for(const h of missing){try{await mutate('addcat',{name:h})}catch(e){}}},0)}if(!S.cats.includes(S.cat))S.cat=INBOX;if(S.view==='trash')loadTrash(true)}
+  if(j.items){const seen=new Set();j.items=j.items.filter(x=>!GONE.has(x.id)&&!(x.id&&seen.has(x.id)&&1)&&(seen.add(x.id),true));const tmp=S.items.filter(i=>i.pending&&!j.items.some(x=>x.id===i.id));S.items=[...tmp,...j.items];keepLinkData();const missing=GTD_HUBS.filter(h=>!(j.cats||[]).includes(h)&&!sysAsked.has(h));S.cats=normCats(j.cats);S.ver=j.ver;if(missing.length){missing.forEach(h=>sysAsked.add(h));setTimeout(async()=>{for(const h of missing){try{await mutate('addcat',{name:h})}catch(e){}}},0)}if(!S.cats.includes(S.cat))S.cat=INBOX;if(S.view==='trash')loadTrash(true)}
   render()}
 function apiActionError(error,feature,action){
   return /Unknown action/i.test(error.message||'')
@@ -300,7 +300,50 @@ function loadUrl(it,thumb){
   if(!urls[id])urls[id]=loadBlob(id).then(b=>URL.createObjectURL(b)).catch(e=>{delete urls[id];throw e});
   return urls[id]}
 const toPng=b=>new Promise(res=>{const i=new Image();i.onload=()=>{const c=el('canvas');c.width=i.width;c.height=i.height;c.getContext('2d').drawImage(i,0,0);c.toBlob(res,'image/png')};i.src=URL.createObjectURL(b)});
-function makeThumb(f){return new Promise(res=>{const i=new Image();i.onload=()=>{const k=Math.min(1,480/i.width),c=el('canvas');c.width=Math.max(1,i.width*k);c.height=Math.max(1,i.height*k);c.getContext('2d').drawImage(i,0,0,c.width,c.height);res(c.toDataURL('image/jpeg',.75).split(',')[1])};i.onerror=()=>res(null);i.src=URL.createObjectURL(f)})}
+function makeThumb(f,max=480,q=.75){return new Promise(res=>{const i=new Image();i.onload=()=>{const k=Math.min(1,max/i.width),c=el('canvas');c.width=Math.max(1,i.width*k);c.height=Math.max(1,i.height*k);const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(i,0,0,c.width,c.height);res(c.toDataURL('image/jpeg',q).split(',')[1])};i.onerror=()=>res(null);i.src=URL.createObjectURL(f)})}
+
+/* ---------- Link thumbnails: a desktop app that can reach the site fetches the image once; every device then loads it from Drive ---------- */
+function linkUrlOf(it){
+  if(!isLinkItem(it))return'';
+  let raw=String(it.text||'').trim().split(/\s+/)[0]||'';
+  if(it.html&&!isLinkOnly(it.text||'')){const x=new DOMParser().parseFromString(cleanHtml(it.html),'text/html').querySelector('a[href]');raw=x?x.getAttribute('href'):''}
+  raw=raw.replace(/^[<([{]+|[>}),.;!?]+$/g,'');
+  if(!raw||/^[^\s@]+@[^\s@]+$/.test(raw))return'';
+  try{const u=new URL(/^[a-z][a-z\d+.-]*:(?!\d)/i.test(raw)?raw:'https://'+raw);return/^https?:$/.test(u.protocol)&&u.href.length<=2000?u.href:''}catch(e){return''}}
+/* Title, channel/site and thumbnail are kept in the item itself, so they sync with no Apps Script change. */
+const linkMeta=it=>it.tmeta&&it.turl===linkUrlOf(it)?it.tmeta:null;
+const hasLinkThumb=it=>/^data:image\//.test(it.tdata||'')&&it.turl===linkUrlOf(it);
+function linkCard(it){
+  const url=linkUrlOf(it);if(!url)return null;
+  let x=linkMeta(it);if(!x){const u=new URL(url);x={title:u.hostname.replace(/^www\./,''),site:decodeURI(u.pathname==='/'?'':u.pathname).slice(0,120)}}   // every link gets a card, even before (or without) a preview
+  return el('a',{class:'lcard',href:linkUrlOf(it),target:'_blank',rel:'noopener'},
+    hasLinkThumb(it)?el('img',{alt:'',src:it.tdata}):'',
+    x?el('span',{class:'lc-info'},el('b',{},x.title||linkUrlOf(it)),el('small',{},[x.author,x.site].filter(Boolean).join(' · ')),x.desc?el('span',{},x.desc):''):'')}
+const linkDone=it=>{const x=linkMeta(it);return!!x&&!!x.title&&(hasLinkThumb(it)||x.noimg===2)};   // a missing picture stays wanted, so another computer can add it
+const LT={run:0,wait:new Set(),fail:new Map(),got:new Map(),save:Promise.resolve()};
+function keepLinkData(){for(const x of S.items){const g=LT.got.get(x.id);if(g&&!linkDone(x)&&linkUrlOf(x)===g.turl)Object.assign(x,g)}}   // a refresh must not hide what is still being saved
+function linkThumbs(){   // several at once: each shows as soon as it is read, saving to Drive follows in the background
+  if(!window.desk||!desk.linkImage||!SET.connected)return;
+  for(const it of S.items){
+    if(LT.run>=4)return;
+    if(it.pending||it.qid||it.fid)continue;
+    const url=linkUrlOf(it),key=it.id+url;
+    if(!url||LT.wait.has(key)||linkDone(it))continue;
+    LT.run++;LT.wait.add(key);
+    readLink(it.id,url).catch(e=>{console.warn('Link preview: '+e.message);return false}).then(done=>{LT.run--;
+      if(!done){const n=LT.fail.get(key)||0;LT.fail.set(key,n+1);setTimeout(()=>{LT.wait.delete(key);linkThumbs()},[15e3,12e4,18e5][Math.min(n,2)])}
+      linkThumbs()})}}
+async function readLink(id,url){
+  const r=await desk.linkImage(url);if(!r)return false;
+  const b64=r.bytes&&await makeThumb(new Blob([r.bytes],{type:r.type}),320,.65);
+  const it=S.items.find(x=>x.id===id);if(!it||linkUrlOf(it)!==url)return true;
+  const old=linkMeta(it)||{},patch={turl:url,tmeta:{title:r.title||old.title||'',author:r.author||old.author||'',site:r.site||old.site||'',desc:r.desc||old.desc||'',noimg:r.noimg?2:0}};
+  if(b64)patch.tdata='data:image/jpeg;base64,'+b64;
+  if(!b64&&JSON.stringify(patch.tmeta)===JSON.stringify(it.tmeta))return linkDone(it);   // nothing new to save
+  Object.assign(it,patch);LT.got.set(id,{...patch,...(it.tdata?{tdata:it.tdata}:{})});if(!S.hold)render();
+  const send=n=>api('update',{id,patch},{quiet:true}).catch(e=>{if(n>2)console.warn('Link preview save: '+e.message);else return new Promise(ok=>setTimeout(ok,3000*n)).then(()=>send(n+1))});
+  LT.save=LT.save.then(()=>send(1));
+  return linkDone(it)}
 
 /* ---------- rendering ---------- */
 /* One render pipeline: renderCore() draws the page, then every registered hook runs in registration order.
@@ -311,7 +354,7 @@ function render(){
   try{renderCore()}
   finally{for(const h of RENDER_HOOKS){try{h.fn()}catch(e){console.error('[render hook: '+h.name+']',e)}}}}
 function renderCore(){
-  renderSide();renderHead();
+  renderSide();renderHead();setTimeout(linkThumbs,0);
   $('#folders').hidden=S.view!=='folders';$('#hub').hidden=S.view!=='hub'&&S.view!=='trash';document.body.classList.toggle('in-trash',S.view==='trash');document.body.classList.toggle('no-hubs',S.view==='hub'&&!S.cats.length);$('#drive').hidden=S.view!=='drive';$('#trash').hidden=S.view!=='trash';$('#logs').hidden=S.view!=='logs';$('#activity').hidden=S.view!=='activity';document.querySelector('.scroll').classList.toggle('logs-mode',S.view==='logs');document.querySelector('.scroll').classList.toggle('hub-mode',S.view==='hub'||S.view==='trash');
   $('#toolbar').hidden=S.view!=='hub';$('#trash-toolbar').hidden=S.view!=='trash';$('#searchbox').hidden=S.view==='logs'||S.view==='activity';
   if(S.view==='logs'||S.view==='engage'||S.view==='review');else if(S.view==='activity')renderActivity();else if(S.view==='folders')renderFolders();else if(S.view==='drive')renderDrive();else if(S.view==='trash')renderTrash();else if(!S.cats.length)renderNoHubs();else renderHub();
@@ -322,19 +365,19 @@ let hubSig='';
 const qthumbs={},qreq={},qbyname={};
 function quickThumb(it){
   const k=it.id;if(qthumbs[k])return qthumbs[k];
-  const alt=qbyname[(it.cat||'')+'|'+(it.name||'')];if(alt)return alt;   // same file, id changed when the upload finished: no flicker
+  const alt=it.name&&qbyname[(it.cat||'')+'|'+it.name];if(alt)return alt;   // same file, id changed when the upload finished: no flicker
   if((qreq[k]||0)>=3||qreq['b'+k])return '';qreq['b'+k]=1;qreq[k]=(qreq[k]||0)+1;
   (async()=>{
     const src=it.local?await (await fetch(it.local)).blob():await loadBlob(it.tid||it.fid);
     const bm=await createImageBitmap(src),k2=Math.min(1,96/Math.max(bm.width,bm.height)),c=document.createElement('canvas');
     c.width=Math.max(1,Math.round(bm.width*k2));c.height=Math.max(1,Math.round(bm.height*k2));c.getContext('2d').drawImage(bm,0,0,c.width,c.height);
-    const u=c.toDataURL('image/jpeg',.7);qthumbs[k]=u;qbyname[(it.cat||'')+'|'+(it.name||'')]=u
+    const u=c.toDataURL('image/jpeg',.7);qthumbs[k]=u;if(it.name)qbyname[(it.cat||'')+'|'+it.name]=u
   })().catch(()=>{}).finally(()=>{delete qreq['b'+k];hubSig='';pushHubs()});
   return ''}
 function latestPerHub(){const by={};for(const it of HI()){if(it.type==='page')continue;const c=it.cat||'Inbox';(by[c]=by[c]||[]).push(it)}
   const m={};for(const c in by){m[c]=by[c].sort((x,y)=>(y.ts||0)-(x.ts||0)).slice(0,6).map(it=>({id:it.id,type:it.type==='file'?'file':it.type==='image'?'image':isLinkItem(it)?'link':it.type==='rich'?'rich':'text',ts:it.ts||0,
     title:it.comment||kindOf2(it),full:it.type==='image'||it.type==='file'?'':String(it.type==='rich'?(it.text||richPlainText(cleanHtml(it.html||''))):(it.text||'')).slice(0,6000),snip:it.type==='text'&&!isLinkItem(it)&&isSnippet(it.text||''),ext:it.type==='file'?ext(it.name||''):'',pending:!!it.pending,pct:it.pending&&typeof it.pct==='number'?it.pct:null,offline:!!it.pending&&(!!it.offline||!navigator.onLine),
-    thumb:it.type==='image'?quickThumb(it):'',preview:it.type==='image'||it.type==='file'?(it.name||it.type):String(it.type==='rich'?(it.text||richPlainText(cleanHtml(it.html||''))):(it.text||'')).slice(0,400)}))}return m}
+    thumb:it.type==='image'?quickThumb(it):hasLinkThumb(it)?it.tdata:'',preview:linkMeta(it)&&linkMeta(it).title?linkMeta(it).title:it.type==='image'||it.type==='file'?(it.name||it.type):String(it.type==='rich'?(it.text||richPlainText(cleanHtml(it.html||''))):(it.text||'')).slice(0,400)}))}return m}
 function pushHubs(){if(!desk.quickHubs)return;try{warmQuick()}catch(e){}const latest=latestPerHub(),sig=S.cats.join('\u0001')+'\u0002'+S.cat+'\u0002'+Object.keys(latest).map(k=>k+latest[k].map(x=>x.id+x.ts+(x.thumb?1:0)+(x.pending?'p'+x.pct+(x.offline?'o':''):'')).join(',')).join('|');if(sig===hubSig)return;hubSig=sig;desk.quickHubs(S.cats.slice(),S.cat,latest)}
 const hubItems=c=>HI().filter(i=>i.cat===c&&!i.pending);
 function renderHead(){
@@ -945,6 +988,7 @@ function card(it,T){
   const editable=txt||it.type==='rich';
   const previewable=it.type==='rich'||txt&&!!textDocumentKind(it.text);
   const linkItem=isLinkItem(it),kindC=linkItem?'link':(window.isAudioItem&&isAudioItem(it))?'audio':it.type==='image'?'image':it.type==='file'?'file':it.type==='rich'?'text':isSnippet(it.text||'')?'snippet':'text';
+  const lc=box&&linkItem&&linkCard(it);if(lc)box.prepend(lc);
   const check=el('input',{type:'checkbox','aria-label':'Select '+(it.comment||it.name||kindOf2(it)),checked:(T?S.trashSelected:S.selected).has(it.id),disabled:!!it.pending,onclick:e=>{
     const id=it.id;if(T){e.target.checked?S.trashSelected.add(id):S.trashSelected.delete(id);keepScroll(render);return}
     if(e.shiftKey&&S.anchor&&S.vis){const a=S.vis.indexOf(S.anchor),b=S.vis.indexOf(id);if(a>-1&&b>-1){const[lo,hi]=a<b?[a,b]:[b,a];S.vis.slice(lo,hi+1).forEach(x=>S.selected.add(x));S.anchor=id;keepScroll(render);return}}
@@ -982,7 +1026,8 @@ function card(it,T){
     window.gtdChips?gtdChips(it):'',
     it.dev?el('span',{class:'devchip',title:'Sent from '+it.dev},it.dev):'',
     el('span',{class:'ago'+(it.pending||it.qid?'':' ago-off'),'data-ts':it.ts,title:new Date(it.ts).toLocaleString()},it.qid?pendingBadge(it):it.pending?(it.pct!=null?it.pct+'%':'saving…'):ago(T?(it.deletedAt||it.ts):it.ts)),
-    folded?el('span',{class:'peekline'},foldLine(it)):el('span',{class:'sp'}),
+    folded&&linkItem&&hasLinkThumb(it)?el('img',{class:'linkthumb-sm',alt:'',src:it.tdata}):'',
+    folded?el('span',{class:'peekline'},linkItem&&linkMeta(it)&&linkMeta(it).title||foldLine(it)):el('span',{class:'sp'}),
     it.pending||it.qid?'':el('time',{class:'stamp',datetime:new Date(it.ts).toISOString(),title:new Date(it.ts).toLocaleString()},sentTime(T?(it.deletedAt||it.ts):it.ts)),
     T?daysChip(it):'',kebab);
   const bar=T?trashBar(it,()=>root):el('div',{class:'bar'},
