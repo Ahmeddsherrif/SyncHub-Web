@@ -1,8 +1,22 @@
 /* archive.js: Hub export/import as ZIP (also used by Drive folder downloads). */
 const ZIP_CRC_TABLE=Uint32Array.from({length:256},(_,n)=>{let c=n;for(let i=0;i<8;i++)c=c&1?0xedb88320^(c>>>1):c>>>1;return c>>>0});
-function zipCRC32(bytes){let crc=0xffffffff;for(const byte of bytes)crc=ZIP_CRC_TABLE[(crc^byte)&255]^(crc>>>8);return(crc^0xffffffff)>>>0}
+const ZIP_CRC_T4=(()=>{const t=new Uint32Array(1024);t.set(ZIP_CRC_TABLE);for(let i=0;i<256;i++){let c=t[i];for(let k=1;k<4;k++){c=t[c&255]^(c>>>8);t[k*256+i]=c}}return t})();
+function zipCRC32(bytes){
+  const t=ZIP_CRC_T4,n=bytes.length;let crc=-1,i=0;
+  for(const e=n-3;i<e;i+=4){crc^=bytes[i]|bytes[i+1]<<8|bytes[i+2]<<16|bytes[i+3]<<24;crc=t[768+(crc&255)]^t[512+((crc>>>8)&255)]^t[256+((crc>>>16)&255)]^t[crc>>>24]}
+  for(;i<n;i++)crc=t[(crc^bytes[i])&255]^(crc>>>8);
+  return(crc^-1)>>>0}
 function zipSegment(name){return String(name||'').replace(/[\\/:*?"<>|]/g,'_').replace(/^\.+$/,'_')||'_'}
-function zipBytes(b64){const raw=atob(b64||''),bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);return bytes}
+function zipBytes(b64){const raw=atob(b64||''),n=raw.length,bytes=new Uint8Array(n);for(let i=0;i<n;i++)bytes[i]=raw.charCodeAt(i);return bytes}
+async function zipBytesFast(b64){   // native decoder: much faster than a JS loop on multi-MB files
+  if(!b64)return new Uint8Array(0);
+  if(b64.length<65536)return zipBytes(b64);
+  return new Uint8Array(await(await fetch('data:application/octet-stream;base64,'+b64)).arrayBuffer())}
+async function zipPool(items,limit,fn){   // run fn over items with `limit` in flight; results keep input order
+  const out=new Array(items.length);let next=0,failed=null;
+  const worker=async()=>{while(next<items.length&&!failed){const i=next++;try{out[i]=await fn(items[i],i)}catch(e){failed=failed||e}}};
+  await Promise.all(Array.from({length:Math.min(limit,items.length)},worker));
+  if(failed)throw failed;return out}
 function zip16(buffer,offset,value){buffer[offset]=value&255;buffer[offset+1]=(value>>>8)&255}
 function zip32(buffer,offset,value){zip16(buffer,offset,value&65535);zip16(buffer,offset+2,(value>>>16)&65535)}
 function buildZip(entries){

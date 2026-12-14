@@ -55,6 +55,15 @@ function modal(cls) {
   return d;
 }
 const field = (label, ctl) => el('label', { class: 'gd-f' }, el('span', {}, label), ctl);
+/* pill buttons instead of a drop-down: one tap, always visible (used for Time needed and Energy) */
+function chipGroup(opts, val) {
+  let cur = val == null ? '' : String(val);
+  const box = el('div', { class: 'gd-chips', role: 'radiogroup' });
+  const paint = () => box.querySelectorAll('button').forEach(b => { const on = b.dataset.v === cur; b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); });
+  opts.forEach(([v, t]) => box.append(el('button', { type: 'button', role: 'radio', 'data-v': String(v), onclick: () => { cur = String(v); paint(); } }, t)));
+  paint();
+  return { node: box, get value() { return cur; } };
+}
 const selectOf = (opts, val) => { const s = el('select', {}); opts.forEach(([v, t]) => s.append(el('option', { value: v }, t))); s.value = val == null ? '' : String(val); return s; };
 
 /* task detail fields (context, time, energy, project, due) shared by Process and the "Edit task details" dialog */
@@ -65,13 +74,17 @@ function taskFields(it, withText) {
   ta.value = it.type === 'text' ? (it.text || '') : (it.comment || '');
   const ctx = el('input', { type: 'text', list: lid, placeholder: '@context', maxlength: '30' }); ctx.value = it.ctx || '';
   const dl = el('datalist', { id: lid }, ...ctxList().map(c => el('option', { value: c })));
-  const est = selectOf([['', 'Any'], ...[5, 10, 15, 30, 45, 60, 90, 120, 180].map(m => [m, estLabel(m)])], it.est);
-  const energy = selectOf([['', 'Any'], ['low', 'Low'], ['med', 'Medium'], ['high', 'High']], it.energy);
+  const est = chipGroup([['', 'Any'], ...[5, 10, 15, 30, 45, 60, 90, 120, 180].map(m => [m, estLabel(m)])], it.est);
+  const energy = chipGroup([['', 'Any'], ['low', 'Low'], ['med', 'Medium'], ['high', 'High']], it.energy);
   const proj = selectOf([['', 'No project'], ...projects().map(p => [p.id, labelOf(p).slice(0, 60)])], it.proj);
   const due = el('input', { type: 'date' }); due.value = it.due || '';
   const box = el('div', { class: 'gd-form' },
     withText ? ta : '',
-    el('div', { class: 'gd-grid' }, field('Context', ctx), field('Time needed', est), field('Energy', energy), field('Project', proj), field('Due date (hard deadlines only)', due)), dl);
+    el('div', { class: 'gd-grid' },
+      el('div', { class: 'gd-f span2' }, el('span', {}, 'Time needed'), est.node),
+      el('div', { class: 'gd-f span2' }, el('span', {}, 'Energy'), energy.node),
+      field('Context', ctx), field('Project', proj),
+      field('Due date (hard deadlines only)', due)), dl);
   const read = () => {
     let c = ctx.value.trim(); if (c && c[0] !== '@') c = '@' + c;
     if (c && !ctxList().includes(c)) PREFS.setJson('ctx', [...new Set([...PREFS.json('ctx', []), c])]);
@@ -93,9 +106,30 @@ function process(ids, opts) {
   const go = s => { step = s; paint(); };
   const kb = (label, key, fn, cls, sub) => el('button', { type: 'button', class: 'gd-b ' + (cls || ''), 'data-k': key, onclick: fn },
     el('span', { class: 'gd-bt' }, label, sub ? el('small', {}, sub) : ''), el('kbd', {}, key.length > 1 ? (key === 'arrowright' ? '→' : '⌫') : key.toUpperCase()));
+  /* Preview body: the same renderers the hubs use (link card + thumbnail, image, text/snippet/rich, ZIP list, file chip), scrollable */
+  const ytId = u => { try { const x = new URL(u), h = x.hostname.replace(/^www\.|^m\./, ''); if (h === 'youtu.be') return x.pathname.slice(1, 12); if (h === 'youtube.com' || h === 'music.youtube.com') return x.searchParams.get('v') || (/^\/(shorts|embed|live)\/([\w-]{11})/.exec(x.pathname) || [])[2] || ''; } catch (e) {} return ''; };
+  function previewOf(it) {
+    const box = el('div', { class: 'gd-pv' });
+    try {
+      if (isLinkItem(it)) {
+        const url = linkUrlOf(it), yt = url && ytId(url);
+        box.classList.add('gd-pv-link');
+        if (url) box.append(el('div', { class: 'gd-url' }, url));
+        if (yt && !hasLinkThumb(it)) { const im = el('img', { class: 'gd-yt', alt: 'Video thumbnail', src: 'https://i.ytimg.com/vi/' + yt + '/hqdefault.jpg', loading: 'lazy' }); im.onerror = () => im.remove(); box.append(im); }
+        const lc = linkCard(it); if (lc) box.append(lc);
+        if (!url) box.append(el('div', { class: 'gd-text' }, labelOf(it)));
+      } else if (isZipItem(it)) {
+        box.classList.add('gd-pv-zip');
+        const ph = el('div', { class: 'zipv-box' }, PreviewCard.zip.note('Reading archive…')); box.append(ph);
+        previewBodyFor(it, true).then(b => b && ph.replaceChildren(...b.childNodes)).catch(() => {});
+      } else box.append(cardContent(it, 'card peek-view'));
+    } catch (e) { box.replaceChildren(el('div', { class: 'gd-text' }, labelOf(it))); }
+    return box;
+  }
   const card = it => el('div', { class: 'gd-card' },
     el('div', { class: 'gd-kind' }, kindOf2(it), it.pending ? ' · saving…' : ' · captured ' + ago(it.ts)),
-    el('div', { class: 'gd-text' }, labelOf(it)));
+    it.comment ? el('div', { class: 'gd-cmt' }, it.comment) : '',
+    previewOf(it));
   const back = () => kb('Back', 'backspace', () => go(step === 'no' || step === 'yes' ? 'root' : (step === 'date' ? 'yes' : 'yes')), 'ghost');
   const save = (fn) => el('button', { type: 'button', class: 'pri gd-save', title: 'Ctrl+Enter', onclick: fn }, 'Save');
   function stepEl(it) {
@@ -143,7 +177,7 @@ function process(ids, opts) {
       el('button', { class: 'gd-x', type: 'button', 'aria-label': 'Close', onclick: () => d.close() }, icon('x', 16)));
     if (!it) { d.append(head, el('div', { class: 'gd-done' }, icon('check', 36), el('b', {}, opts.single ? 'All set' : 'Inbox zero'),
       el('p', {}, opts.single ? 'That item is clarified.' : 'Everything is captured and clarified. Nice work.'), el('button', { class: 'pri', type: 'button', onclick: () => d.close() }, 'Close'))); return; }
-    d.append(head, card(it), stepEl(it));
+    d.append(head, el('div', { class: 'gd-prog', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.round((i + 1) / q.length * 100) + '%' })), card(it), stepEl(it));
   }
   d.addEventListener('keydown', e => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { const b = d.querySelector('.gd-save'); if (b) { e.preventDefault(); b.click(); } return; }
@@ -158,6 +192,17 @@ function processInbox() {
   if (!ids.length) { toast('Inbox is empty. Nice!', true); return; }
   process(ids, { title: 'Process Inbox' });
 }
+
+/* moving a card to another hub gives it that hub's UI (check box for actions, date for Tickler, who/when for Waiting For) and drops the old hub's extras */
+window.gtdMovePatch = cat => {
+  const isT = cat === NA || cat === WF, p = { cat, task: isT, done: null, doneTs: null };
+  if (cat !== NA && cat !== WF && cat !== TK && cat !== PR) p.due = null;
+  if (cat !== WF) { p.waitFor = null; p.waitTs = null; } else p.waitTs = Date.now();
+  if (!isT) p.proj = null;
+  if (cat !== NA && cat !== WF) { p.ctx = null; p.est = null; p.energy = null; }
+  return p;
+};
+window.gtdAfterMove = () => {};
 window.gtdProcess = processInbox;
 
 /* ---------- item decorations (called from app.js) ---------- */
@@ -175,16 +220,46 @@ window.gtdChips = it => {
     if (it.energy) c.push(chip({ low: 'Low energy', med: 'Medium energy', high: 'High energy' }[it.energy] || it.energy, 'bolt'));
     if (it.proj) { const p = liveItem(it.proj); if (p) c.push(chip(labelOf(p).slice(0, 28), 'flag', 'proj')); }
   }
-  if (it.due) c.push(chip(dayLabel(it.due), 'cal', !it.done && it.due < t ? 'bad' : it.due === t ? 'warn' : ''));
+  if (it.due || it.cat === TK) { const dc = chip(it.due ? dayLabel(it.due) : 'Undated', 'cal', (it.due ? (!it.done && it.due < t ? 'bad' : it.due === t ? 'warn' : '') : 'undated') + ' gchip-date'); dc.title = it.due ? 'Click to change the date' : 'Click to set a date'; dc.style.cursor = 'pointer'; dc.setAttribute('role', 'button'); dc.tabIndex = 0;
+    dc.addEventListener('click', e => { e.stopPropagation(); pickDate(it); }); dc.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); pickDate(it); } }); c.push(dc); }
   return c.length ? el('span', { class: 'gchips' }, ...c) : '';
 };
 function pickDate(it) {
-  const d = modal('gd-small'), dt = el('input', { type: 'date' }); dt.value = it.due || '';
-  d.append(el('div', { class: 'gd-h' }, el('b', {}, 'Set date'), el('button', { class: 'gd-x', type: 'button', onclick: () => d.close() }, icon('x', 16))),
-    el('div', { class: 'gd-form' }, field(it.cat === TK ? 'Remind me on' : 'Due date', dt)),
-    el('div', { class: 'gd-bs row' }, el('button', { class: 'pri', type: 'button', onclick: () => { upd(it, { due: dt.value || null }); d.close(); } }, 'Save'),
-      it.due ? el('button', { type: 'button', onclick: () => { upd(it, { due: null }); d.close(); } }, 'Clear date') : ''));
-  setTimeout(() => dt.focus(), 30);
+  const d = modal('gd-small gd-cal'), t = todayStr();
+  let sel = it.due || '', base = new Date((sel || t) + 'T00:00:00'); base.setDate(1);
+  const MON = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const title = el('b', {}, it.cat === TK ? 'Remind me on' : 'Due date');
+  const sub = el('span', { class: 'gc-sub' }, ''), grid = el('div', { class: 'gc-grid', role: 'grid' }), lbl = el('div', { class: 'gc-month' });
+  const readout = el('div', { class: 'gc-read' });
+  const save = v => { upd(it, { due: v || null }); d.close(); };
+  const pick = v => { sel = v; draw(); };
+  function draw() {
+    lbl.textContent = MON[base.getMonth()] + ' ' + base.getFullYear();
+    readout.replaceChildren(icon('cal', 14), el('span', {}, sel ? new Date(sel + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) : 'No date set'));
+    const first = new Date(base), start = new Date(base); start.setDate(1 - first.getDay());
+    const cells = [];
+    for (let i = 0; i < 42; i++) {
+      const x = new Date(start); x.setDate(start.getDate() + i); const v = dayStr(x.getTime());
+      cells.push(el('button', { type: 'button', class: 'gc-d' + (x.getMonth() !== base.getMonth() ? ' out' : '') + (v === t ? ' today' : '') + (v === sel ? ' sel' : '') + (v < t && v !== sel ? ' past' : ''),
+        'aria-label': x.toDateString(), 'aria-pressed': String(v === sel), onclick: () => pick(v), ondblclick: () => save(v) }, String(x.getDate())));
+    }
+    grid.replaceChildren(...['S','M','T','W','T','F','S'].map(w => el('span', { class: 'gc-w' }, w)), ...cells);
+  }
+  const nav = n => () => { base.setMonth(base.getMonth() + n); draw(); };
+  const presets = [['Today', 0], ['Tomorrow', 1], ['Next week', 7], ['Next month', 30]].map(([l, n]) => el('button', { type: 'button', class: 'gc-p' + (sel === dayStr(Date.now() + n * DAY) ? ' on' : ''), onclick: () => { const v = dayStr(Date.now() + n * DAY); base = new Date(v + 'T00:00:00'); base.setDate(1); pick(v); presets.forEach((p, i) => p.classList.toggle('on', i === presets.indexOf(p) && sel === dayStr(Date.now() + [0, 1, 7, 30][i] * DAY))); } }, l));
+  d.append(el('div', { class: 'gd-h' }, el('div', { class: 'gc-ht' }, title, sub), el('button', { class: 'gd-x', type: 'button', 'aria-label': 'Close', onclick: () => d.close() }, icon('x', 16))),
+    el('div', { class: 'gc-body' },
+      el('div', { class: 'gc-presets' }, ...presets),
+      el('div', { class: 'gc-nav' }, el('button', { type: 'button', class: 'gc-n prev', 'aria-label': 'Previous month', onclick: nav(-1) }, icon('chev', 15)), lbl,
+        el('button', { type: 'button', class: 'gc-n', 'aria-label': 'Next month', onclick: nav(1) }, icon('chev', 15))),
+      grid, readout),
+    el('div', { class: 'gd-bs row gc-foot' },
+      it.due ? el('button', { type: 'button', class: 'gc-clear', onclick: () => save('') }, 'Clear') : '', el('span', { style: 'flex:1' }),
+      el('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), el('button', { class: 'pri', type: 'button', onclick: () => save(sel) }, 'Save')));
+  sub.textContent = labelOf(it).slice(0, 48);
+  d.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.target.closest('.gc-d,.gc-n,.gc-p,button')) { e.preventDefault(); save(sel); } });
+  draw();
+  setTimeout(() => (d.querySelector('.gc-d.sel') || d.querySelector('.gc-d.today'))?.focus(), 30);
 }
 function editTask(it) {
   const f = taskFields(it, false), d = modal('gd-small');
@@ -199,7 +274,7 @@ async function addNextTo(p) {
 }
 window.gtdMenu = it => {
   if (it.pending) return [];
-  const A = [], mvTo = (cat, extra) => ({ label: 'Move to ' + cat, icon: 'hub', run: () => { upd(it, { cat, ...(extra || {}) }); toast('Moved to ' + cat, true); } });
+  const A = [], mvTo = (cat, extra) => ({ label: 'Move to ' + cat, icon: 'hub', run: () => { upd(it, window.gtdMovePatch(cat)); toast('Moved to ' + cat, true); } });
   A.push({ label: 'Clarify…', icon: 'wand', run: () => process([it.id], { title: 'Clarify', single: true }) });
   if (isTask(it)) {
     A.push({ label: it.done ? 'Mark as not done' : 'Mark as done', icon: 'check', run: () => setDone(it, !it.done) });
@@ -213,6 +288,7 @@ window.gtdMenu = it => {
   if (it.cat !== WF) A.push(mvTo(WF, { task: true, done: false, waitTs: Date.now() }));
   if (it.cat !== SM) A.push(mvTo(SM, { task: false }));
   if (it.cat !== REF) A.push(mvTo(REF, { task: false }));
+  if (it.cat !== TK) A.push(mvTo(TK));
   return A;
 };
 

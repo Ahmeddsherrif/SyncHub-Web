@@ -128,3 +128,28 @@ attach(grid,'.item[data-id]',{
 
 /* iOS ignores user-scalable=no for pinch: block pinch and double-tap zoom gestures explicitly */
 ['gesturestart','gesturechange','gestureend'].forEach(t=>document.addEventListener(t,e=>e.preventDefault(),{passive:false}));
+
+/* Tap and hold an item on a phone = copy it (text, snippet, link, rich text or image). Moving the finger (scroll / swipe) cancels it. */
+(()=>{
+const MQ=matchMedia('(max-width:720px)'),grid=document.getElementById('grid');
+if(!grid)return;
+const HOLD=450,SLOP=10,SKIP='button,a,input,textarea,select,summary,video,audio,[contenteditable],.vp,.zipv';
+let t=0,st=null,fired=false;
+const clear=()=>{clearTimeout(t);t=0;st=null};
+grid.addEventListener('touchstart',e=>{
+  clear();fired=false;
+  if(!MQ.matches||e.touches.length!==1||e.target.closest(SKIP))return;
+  const node=e.target.closest('.item[data-id]');if(!node||node.classList.contains('pending')||node.classList.contains('trash-item')||S.view==='trash')return;
+  const it=S.items.find(x=>x.id===node.dataset.id);if(!it||it.type==='file')return;
+  st={x:e.touches[0].clientX,y:e.touches[0].clientY};
+  t=setTimeout(()=>{t=0;st=null;fired=true;
+    try{navigator.vibrate&&navigator.vibrate(18)}catch(x){}
+    node.classList.add('m-copied');setTimeout(()=>node.classList.remove('m-copied'),450);
+    try{getSelection().removeAllRanges()}catch(x){}
+    copyItem(it,node)},HOLD)},{passive:true});
+grid.addEventListener('touchmove',e=>{if(!st)return;const p=e.touches[0];if(Math.abs(p.clientX-st.x)>SLOP||Math.abs(p.clientY-st.y)>SLOP)clear()},{passive:true});
+['touchend','touchcancel'].forEach(n=>grid.addEventListener(n,clear));
+/* the release after a hold must not also open/toggle anything, and the OS long-press menu must not appear */
+grid.addEventListener('click',e=>{if(fired){fired=false;e.stopPropagation();e.preventDefault()}},true);
+grid.addEventListener('contextmenu',e=>{if(MQ.matches&&(fired||t)&&!e.target.closest('input,textarea,[contenteditable]'))e.preventDefault()});
+})();

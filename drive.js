@@ -142,40 +142,49 @@ $('#drive-move-cancel').onclick=()=>{if(!MOVE_PICKER.moving)$('#drive-move-dialo
 
 async function collectDriveFolder(folder,path,entries){
   const data=await api('dlist',{id:folder.id,cur:folder.id});
-  for(const file of data.files||[]){
+  const used=new Set(),uniq=n=>{const m=/^(.*?)(\.[^.]*)?$/.exec(n);let k=n,c=1;while(used.has(k.toLowerCase()))k=m[1]+' ('+(++c)+')'+(m[2]||'');used.add(k.toLowerCase());return k};
+  const files=data.files||[],folders=data.folders||[];
+  const names=files.map(f=>uniq(zipSegment(f.name)));
+  const tasks=[];
+  tasks.push(zipPool(files,6,async(file,i)=>{   // files in this folder download in parallel
     const result=file.size>BIG_UPLOAD?await fileForZip(file):await api('file',{fid:file.id});
     if(typeof result.b64!=='string')throw new Error(`Could not download ${file.name}.`);
-    entries.push({name:path+'/'+zipSegment(file.name),bytes:zipBytes(result.b64)})
-  }
-  for(const child of data.folders||[]){
-    const childPath=path+'/'+zipSegment(child.name);
-    entries.push({name:childPath+'/',b64:'',directory:true});
-    await collectDriveFolder(child,childPath,entries)
-  }
+    entries.push({name:path+'/'+names[i],bytes:await zipBytesFast(result.b64)})}));
+  folders.forEach(child=>{const childPath=path+'/'+zipSegment(child.name);   // sub-folders are listed in parallel with the files
+    entries.push({name:childPath+'/',bytes:new Uint8Array(0),directory:true});
+    tasks.push(collectDriveFolder(child,childPath,entries))});
+  await Promise.all(tasks)
 }
-async function downloadDriveSelection(){
+async function downloadDriveSelection(forceZip){
   if(D.downloading||!D.data||!D.selected.size)return;
   const files=D.data.files.filter(file=>D.selected.has(file.id));
   const folders=D.data.folders.filter(folder=>D.selected.has(folder.id));
   if(!files.length&&!folders.length)return;
   D.downloading=true;S.busy++;renderDrive();
-  let fileCount=0,folderCount=0;
   try{
-    for(const file of files){
-      if(file.size>BIG_UPLOAD){triggerDownload(await fetchBig(file.id,file.size,file.name,file.mime),file.name);fileCount++;continue}
-      const result=await api('file',{fid:file.id});
+    if(files.length===1&&!folders.length&&!forceZip){   // a lone file downloads as itself
+      const file=files[0];
+      if(file.size>BIG_UPLOAD)triggerDownload(await fetchBig(file.id,file.size,file.name,file.mime),file.name);
+      else{const result=await api('file',{fid:file.id});
+        if(typeof result.b64!=='string')throw new Error(`Could not download ${file.name}.`);
+        triggerDownload(b64blob(result.b64,result.mime),file.name)}
+      toast('Downloaded 1 file',true);return}
+    // anything else: ONE ZIP with everything selected, built from parallel downloads
+    toast(`Preparing ZIP of ${files.length+folders.length} items…`);
+    const entries=[],used=new Set(),uniq=n=>{let k=n,c=1;while(used.has(k.toLowerCase()))k=n+' ('+(++c)+')';used.add(k.toLowerCase());return k};
+    const tasks=[];
+    tasks.push(zipPool(files,6,async file=>{
+      const result=file.size>BIG_UPLOAD?await fileForZip(file):await api('file',{fid:file.id});
       if(typeof result.b64!=='string')throw new Error(`Could not download ${file.name}.`);
-      triggerDownload(b64blob(result.b64,result.mime),file.name);fileCount++
-    }
-    const nameCounts=new Map();
-    for(const folder of folders){
-      toast(`Preparing ${folder.name}.zip…`);
-      const root=zipSegment(folder.name),entries=[{name:root+'/',b64:'',directory:true}];
-      await collectDriveFolder(folder,root,entries);
-      const count=(nameCounts.get(root)||0)+1;nameCounts.set(root,count);
-      triggerDownload(buildZip(entries),root+(count>1?` (${count})`:'')+'.zip');folderCount++
-    }
-    toast(`Downloaded ${fileCount} file${fileCount===1?'':'s'} and ${folderCount} folder archive${folderCount===1?'':'s'}`,true)
+      entries.push({name:zipSegment(file.name),bytes:await zipBytesFast(result.b64)})}));
+    for(const folder of folders){const root=uniq(zipSegment(folder.name));
+      entries.push({name:root+'/',bytes:new Uint8Array(0),directory:true});
+      tasks.push(collectDriveFolder(folder,root,entries))}
+    await Promise.all(tasks);
+    // keep file names unique at the archive root
+    const seen=new Set();entries.forEach(e=>{if(e.directory||e.name.includes('/'))return;let n=e.name,c=1;const m=/^(.*?)(\.[^.]*)?$/.exec(n);while(seen.has(n.toLowerCase())||used.has(n.toLowerCase()))n=m[1]+' ('+(++c)+')'+(m[2]||'');seen.add(n.toLowerCase());e.name=n});
+    triggerDownload(buildZip(entries),(folders.length===1&&!files.length?zipSegment(folders[0].name):'sync-hub-'+stamp())+'.zip');
+    toast(`Downloaded ${files.length} file${files.length===1?'':'s'} and ${folders.length} folder${folders.length===1?'':'s'} in one ZIP`,true)
   }catch(e){toast(`Download incomplete: ${e.message}`)}
   finally{D.downloading=false;S.busy--;renderDrive()}
 }
@@ -276,6 +285,8 @@ function drow(f,dir){
         :[{label:'Preview',icon:'expand',run:()=>openFilePreview({id:f.id,name:f.name,mime:f.mime,size:f.size})},{label:'Download',icon:'dl',run:()=>download({fid:f.id,name:f.name})}];
     if(sy)actions.push(...syncMenu(sy));
     actions.push({label:'Copy Drive link',icon:'link',run:()=>copyDriveLink(f.id,dir)});
+    const picked=D.selected.has(f.id)&&D.selected.size>1;
+    actions.push({label:picked?`Create ZIP from ${D.selected.size} selected`:'Create ZIP',icon:'dl',run:()=>{if(!D.selected.has(f.id))D.selected=new Set([f.id]);downloadDriveSelection(true)}});
     actions.push('-', {label:'Rename',icon:'edit',run:()=>startDriveRename(f.id)}, '-', {label:'Delete',icon:'trash',danger:true,run:()=>delDrive(f,dir)});
     showContextMenu(e,f.name,actions);
   });

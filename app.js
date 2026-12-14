@@ -129,20 +129,29 @@ function ask({title,label='',value='',ok='OK',msg='',input=true,danger=false}){
     d.showModal();if(input){i.focus();i.select()}else b.focus()})}
 
 /* ---------- API + sync indicator ---------- */
+/* Delta sync: state-returning calls carry the revision this device holds ("since"); the server answers with only what changed
+   (or {nm:true} for a list when nothing did). expandDelta() turns that back into a full list so every caller works unchanged. */
+const SINCE_ACT=new Set(['list','add','upload','update','bulkupdate','del','bulkdel','restore','trashpurge','addcat','renamecat','delcat','batch','migratethumbs']);
+function expandDelta(j){
+  const rm=new Set(j.rm||[]),ch=new Map((j.items||[]).map(x=>[x.id,x])),seen=new Set();
+  const keep=S.items.filter(i=>!i.pending&&!rm.has(i.id)).map(i=>{seen.add(i.id);return ch.get(i.id)||i});
+  const add=[...ch.values()].filter(x=>!seen.has(x.id)&&!rm.has(x.id));
+  return{...j,delta:false,items:[...add,...keep]}}
 async function api(action,body={},o={}){   // the Electron main process talks to Apps Script and adds the passcode
   if(!SET.connected)throw new Error('Not connected');
+  if(SINCE_ACT.has(action)&&S.rv!=null&&body.since==null){body={...body,since:S.rv};if(action==='list'&&S.ver&&body.ifVer==null)body.ifVer=S.ver}
   const track=!o.quiet,spin=track&&!o.bg;    // quiet: image loads. bg: background polling (updates the time, never spins)
   if(spin){SY.n++;paintSync()}
   const act=spin?actStart(action,body):null;
-  try{const j=await callRetry(action,body);if(!j)throw new Error('No response');if(j.error)throw friendlyErr(j.error);if(track){SY.last=Date.now();SY.err=''}actEnd(act,true);return j}
+  try{let j=await callRetry(action,body);if(!j)throw new Error('No response');if(j.error)throw friendlyErr(j.error);if(j.delta)j=expandDelta(j);if(track){SY.last=Date.now();SY.err=''}actEnd(act,true);return j}
   catch(e){if(track)SY.err=e.message||'Error';actEnd(act,false,e.message);throw e}
   finally{if(track){if(spin)SY.n=Math.max(0,SY.n-1);paintSync()}}}
 
 /* ---------- Sync activity (like Google Drive's "Sync activity" tab) ---------- */
 const ACT_KEY='sh_activity',ACT_MAX=200;
 let ACT=(()=>{try{const a=JSON.parse(localStorage.getItem(ACT_KEY)||'[]');return Array.isArray(a)?a.filter(x=>x&&x.id).map(x=>x.status==='syncing'?{...x,status:'failed',error:'Interrupted'}:x):[]}catch(e){return[]}})();
-const ACT_LABELS={add:'Saved snippet',upload:'Uploaded',update:'Updated',bulkupdate:'Updated items',del:'Moved to Trash',bulkdel:'Moved to Trash',renamecat:'Renamed hub',delcat:'Deleted hub',addcat:'Created hub',trashrestore:'Restored',restore:'Restored',purge:'Deleted permanently',trashpurge:'Deleted permanently',dmove:'Moved in Drive',dmkdir:'Created folder',drename:'Renamed in Drive',ddel:'Deleted in Drive',dupload:'Uploaded to Drive',file:'Downloaded'};
-const ACT_SKIP=new Set(['upbegin','upchunk','list','ping','dlist','trashlist','logs','thumb','preview','dloc','locate']);
+const ACT_LABELS={batch:'Synced changes',migratethumbs:'Moved link thumbnails to Drive',add:'Saved snippet',upload:'Uploaded',update:'Updated',bulkupdate:'Updated items',del:'Moved to Trash',bulkdel:'Moved to Trash',renamecat:'Renamed hub',delcat:'Deleted hub',addcat:'Created hub',trashrestore:'Restored',restore:'Restored',purge:'Deleted permanently',trashpurge:'Deleted permanently',dmove:'Moved in Drive',dmkdir:'Created folder',drename:'Renamed in Drive',ddel:'Deleted in Drive',dupload:'Uploaded to Drive',file:'Downloaded'};
+const ACT_SKIP=new Set(['migratethumbs','upbegin','upchunk','list','ping','dlist','trashlist','logs','thumb','preview','dloc','locate']);
 const saveAct=()=>{try{localStorage.setItem(ACT_KEY,JSON.stringify(ACT.slice(0,ACT_MAX)))}catch(e){}};
 function actStart(action,b){
   if(ACT_SKIP.has(action)||((action==='upload'||action==='dupload')&&b.fid))return null;
@@ -231,25 +240,46 @@ function pendingQueueCount(){
 /* ---------- Hub data ---------- */
 const GONE=new Set();   // ids deleted here whose server delete is still pending: a stale list from another device/poll must not resurrect them
 function apply(j){
-  if(j.items){const seen=new Set();j.items=j.items.filter(x=>!GONE.has(x.id)&&!(x.id&&seen.has(x.id)&&1)&&(seen.add(x.id),true));const tmp=S.items.filter(i=>i.pending&&!j.items.some(x=>x.id===i.id));S.items=[...tmp,...j.items];keepLinkData();const missing=GTD_HUBS.filter(h=>!(j.cats||[]).includes(h)&&!sysAsked.has(h));S.cats=normCats(j.cats);S.ver=j.ver;if(missing.length){missing.forEach(h=>sysAsked.add(h));setTimeout(async()=>{for(const h of missing){try{await mutate('addcat',{name:h})}catch(e){}}},0)}if(!S.cats.includes(S.cat))S.cat=INBOX;if(S.view==='trash')loadTrash(true)}
+  if(j.nm){if(j.ver)S.ver=j.ver;return}                                  // nothing changed on the server
+  if(j.rv!=null&&S.rv!=null&&j.rv<S.rv)return;                            // an older reply that arrived late must never undo a newer state
+  if(j.items){if(j.rv!=null)S.rv=j.rv;const seen=new Set();j.items=j.items.filter(x=>!GONE.has(x.id)&&!(x.id&&seen.has(x.id)&&1)&&(seen.add(x.id),true));const tmp=S.items.filter(i=>i.pending&&!j.items.some(x=>x.id===i.id));S.items=[...tmp,...j.items];keepLinkData();const missing=GTD_HUBS.filter(h=>!(j.cats||[]).includes(h)&&!sysAsked.has(h));S.cats=normCats(j.cats);S.ver=j.ver;if(missing.length){missing.forEach(h=>sysAsked.add(h));setTimeout(async()=>{for(const h of missing){try{await mutate('addcat',{name:h})}catch(e){}}},0)}if(!S.cats.includes(S.cat))S.cat=INBOX;if(S.view==='trash')loadTrash(true)}
+  if(j.items){snapSave();if(S.items.some(i=>typeof i.tdata==='string'))setTimeout(migrateThumbsKick,3000)}
   render()}
 function apiActionError(error,feature,action){
   return /Unknown action/i.test(error.message||'')
     ?`${feature} failed because the Apps Script URL configured in Sync Hub does not recognize "${action||'this action'}". Verify Settings → Connection uses the web app URL for the deployment you updated.`
     :error.message||'Unknown error'}
 const TRASH_ACTS=new Set(['del','bulkdel','restore','delcat']);
+/* Changes made close together (bulk moves, pin + move, quick edits) travel as ONE request: one Apps Script run, one index write, one realtime signal. */
+const BATCHABLE=new Set(['update','bulkupdate','del','bulkdel']),BQ={q:[],t:0};
+async function flushBQ(){
+  clearTimeout(BQ.t);const q=BQ.q;BQ.q=[];if(!q.length)return;
+  if(q.length===1){const x=q[0];try{x.res(await api(x.action,x.body))}catch(e){x.rej(e)}return}
+  try{const j=await api('batch',{ops:q.map(x=>({action:x.action,...x.body}))}),errs=j.errs||[];q.forEach((x,i)=>errs[i]?x.rej(new Error(errs[i])):x.res(j))}
+  catch(e){q.forEach(x=>x.rej(e))}}
+async function sendMut(action,body){
+  if(!BATCHABLE.has(action)){if(BQ.q.length)await flushBQ();return api(action,body)}
+  return new Promise((res,rej)=>{BQ.q.push({action,body,res,rej});clearTimeout(BQ.t);BQ.t=setTimeout(flushBQ,80)})}
+let reconP=null;   // after a failed change, ONE full refresh (not one per failed item) puts the screen back in line with the server
+const recon=()=>reconP||(reconP=api('list',{since:-1,ifVer:''}).then(apply).finally(()=>{reconP=null}));
 async function mutate(action,body,opt){   // optimistic: show the change now, reconcile with the server after
   const gone=action==='del'&&body&&body.id?[body.id]:action==='bulkdel'&&body&&Array.isArray(body.ids)?body.ids:[];gone.forEach(id=>GONE.add(id));
+  /* moving anything back to the Inbox clears its date: the Inbox is for un-clarified items, so a Tickler/due date must not follow it */
+  if((action==='update'||action==='bulkupdate')&&body&&body.patch&&body.patch.cat===INBOX&&!('due' in body.patch)){
+    body.patch.due=null;const ids=action==='update'?[body.id]:(body.ids||[]),o=opt;
+    opt=()=>{if(o)o();ids.forEach(id=>{const x=liveItem(id);if(x)x.due=null})}}
   if(opt){opt();render()}
   const my=++S.seq;S.busy++;
-  try{const j=await api(action,body);gone.forEach(id=>GONE.delete(id));if(my===S.seq)apply(j);if(TRASH_ACTS.has(action))loadTrash(true);return true}
-  catch(e){gone.forEach(id=>GONE.delete(id));toast(apiActionError(e,action==='bulkdel'?'Bulk Trash':'This action',action));if(opt){try{apply(await api('list'))}catch(x){}}return false}
+  try{const j=await sendMut(action,body);gone.forEach(id=>GONE.delete(id));if(my===S.seq)apply(j);if(TRASH_ACTS.has(action))loadTrash(true);return true}
+  catch(e){gone.forEach(id=>GONE.delete(id));toast(apiActionError(e,action==='bulkdel'?'Bulk Trash':'This action',action));if(opt){try{await recon()}catch(x){}}return false}
   finally{S.busy--}}
+let POLLT=0;
 async function poll(){
   if(S.busy||S.hold||S.authFail||(document.hidden&&!window.desk)||!SET.connected)return;
+  const now=Date.now();if(now-POLLT<2500)return;POLLT=now;   // focus + visibility + timer firing together count once
   try{
     if(S.view==='drive'&&!document.hidden){const d=await api('dlist',{id:D.id,cur:D.id},{bg:true});if(S.busy)return;D.cache[d.id]=d;if(JSON.stringify(d)!==D.sig)setDrive(d)}
-    else{const{ver}=await api('ping',{},{bg:true});await flush();if(S.busy)return;if(ver!==S.ver){const j=await api('list',{},{bg:true});if(S.busy||S.hold)return;apply(j)}}
+    else{await flush();if(S.busy)return;const j=await api('list',{},{bg:true});if(S.busy||S.hold)return;apply(j)}   // one request: {nm:true} (a few bytes) when nothing changed, else only the changed items
   }catch(e){if(/passcode|Too many/i.test(e.message))S.authFail=true}}
 let rtLive=false;   // true while the realtime push connection is up: polling then only runs as a slow safety net
 async function rtKick(v,tries){
@@ -261,7 +291,7 @@ async function rtKick(v,tries){
 if(window.desk&&desk.onRealtime)desk.onRealtime(on=>{rtLive=!!on;paintSync();if(on)rtKick(null)});
 if(window.desk&&desk.onSignal)desk.onSignal(v=>{bump();rtKick(v)});
 let idle=0;const bump=()=>{idle=0};['pointerdown','keydown','paste'].forEach(e=>addEventListener(e,bump,true));
-(function loop(){poll();idle++;setTimeout(loop,rtLive?30000:idle<15?4000:idle<60?10000:30000)})();
+(function loop(){poll();idle++;setTimeout(loop,rtLive?120000:idle<15?6000:idle<60?20000:60000)})();
 document.addEventListener('visibilitychange',()=>{bump();poll()});addEventListener('focus',()=>{bump();poll()});
 /* Offline-first queue: every snippet is written to the queue BEFORE any network call, shown at once with a "Pending" badge, and removed when Drive confirms it. */
 const QSEND=new Set();
@@ -289,10 +319,38 @@ async function retryQueued(){S.authFail=false;render();try{await flush()}catch(e
 
 /* ---------- images / files: cached, max 3 downloads at once ---------- */
 const blobs={},urls={};let fq=0;const fw=[];
-const slot=()=>new Promise(r=>{fq<3?(fq++,r()):fw.push(r)});
+const slot=()=>new Promise(r=>{fq<6?(fq++,r()):fw.push(r)});
 const free=()=>{const n=fw.shift();n?n():fq--};
+/* ---------- Persistent cache (IndexedDB) ----------
+   "idx": the last item list + its server revision, so the app opens instantly and only asks for what changed since.
+   "blobs": downloaded images/files/thumbnails (immutable per Drive file id), so a reload or restart never downloads them twice. Oldest are dropped past ~200 MB. */
+const IDB={p:null,
+  open(){if(!IDB.p)IDB.p=new Promise(res=>{try{const r=indexedDB.open('synchub',1);r.onupgradeneeded=()=>{['kv','blobs','bmeta'].forEach(n=>r.result.createObjectStore(n))};r.onsuccess=()=>res(r.result);r.onerror=r.onblocked=()=>res(null)}catch(e){res(null)}});return IDB.p},
+  async tx(stores,mode,fn){const d=await IDB.open();if(!d)return null;return new Promise(res=>{try{const t=d.transaction(stores,mode);let out;const r=fn(stores.map(n=>t.objectStore(n)));if(r&&'onsuccess' in r)r.onsuccess=()=>{out=r.result};t.oncomplete=()=>res(out);t.onerror=t.onabort=()=>res(null)}catch(e){res(null)}})},
+  get(store,k){return IDB.tx([store],'readonly',([s])=>s.get(k))},
+  put(store,k,v){return IDB.tx([store],'readwrite',([s])=>{s.put(v,k)})},
+  putBlob(id,b){if(!(b instanceof Blob))return;IDB.tx(['blobs','bmeta'],'readwrite',([x,m])=>{x.put(b,id);m.put({id,ts:Date.now(),size:b.size},id)}).then(()=>IDB.pruneSoon())},
+  pt:0,
+  pruneSoon(){clearTimeout(IDB.pt);IDB.pt=setTimeout(async()=>{const all=await IDB.tx(['bmeta'],'readonly',([m])=>m.getAll());if(!all)return;let tot=all.reduce((n,x)=>n+(x.size||0),0);const CAP=200e6;if(tot<=CAP)return;
+    const drop=[];for(const x of all.sort((a,b)=>a.ts-b.ts)){if(tot<=CAP*.8)break;drop.push(x.id);tot-=x.size||0}
+    IDB.tx(['blobs','bmeta'],'readwrite',([x,m])=>{drop.forEach(id=>{x.delete(id);m.delete(id)})})},5000)}};
+let snapT=0;
+function snapSave(){clearTimeout(snapT);snapT=setTimeout(()=>{if(!SET||!SET.connected||S.ver==null||S.rv==null)return;
+  IDB.put('kv','idx',{url:SET.url||'',items:S.items.filter(i=>!i.pending&&!i.qid&&!i.local),cats:S.cats,ver:S.ver,rv:S.rv,t:Date.now()})},1200)}
+async function snapLoad(){const x=await IDB.get('kv','idx');if(!x||x.url!==(SET.url||'')||!Array.isArray(x.items)||x.rv==null)return false;
+  S.items=x.items;S.cats=normCats(x.cats);S.ver=x.ver;S.rv=x.rv;return true}
+/* link thumbnails live in Drive files (item.ltid), fetched once per device; legacy items still carry the base64 inline (tdata) until the server moves it */
+const LTD=new Map(),LTP=new Map();
+function thumbDataUrl(id){if(!LTP.has(id))LTP.set(id,loadBlob(id).then(b=>new Promise((ok,no)=>{const f=new FileReader();f.onload=()=>{LTD.set(id,f.result);ok(f.result)};f.onerror=no;f.readAsDataURL(b)})).catch(e=>{LTP.delete(id);throw e}));return LTP.get(id)}
+function linkImg(it,cls){const im=el('img',{alt:'',class:cls||''}),d=/^data:image\//.test(it.tdata||'')?it.tdata:it.ltid&&LTD.get(it.ltid);
+  if(d)im.src=d;else if(it.ltid)thumbDataUrl(it.ltid).then(u=>{im.src=u}).catch(()=>im.remove());return im}
+function linkThumbData(it){if(/^data:image\//.test(it.tdata||''))return it.tdata;if(!it.ltid)return'';const d=LTD.get(it.ltid);if(d)return d;thumbDataUrl(it.ltid).then(()=>{hubSig='';pushHubs()}).catch(()=>{});return''}
+let MIG=0;
+async function migrateThumbsKick(){   // one-time: the server moves old inline thumbnails into Drive files and drops them from the index
+  if(MIG||!SET||!SET.connected)return;MIG=1;
+  try{for(let n=0;n<15&&S.items.some(i=>typeof i.tdata==='string');n++)apply(await api('migratethumbs',{},{quiet:true}))}catch(e){}}
 function loadBlob(fid){
-  if(!blobs[fid])blobs[fid]=(async()=>{await slot();try{const r=await api('file',{fid},{quiet:true});return b64blob(r.b64,r.mime)}finally{free()}})().catch(e=>{delete blobs[fid];throw e});
+  if(!blobs[fid])blobs[fid]=(async()=>{const c=await IDB.get('blobs',fid);if(c instanceof Blob)return c;await slot();try{const r=await api('file',{fid},{quiet:true}),b=b64blob(r.b64,r.mime);IDB.putBlob(fid,b);return b}finally{free()}})().catch(e=>{delete blobs[fid];throw e});
   return blobs[fid]}
 function loadUrl(it,thumb){
   if(it.local)return Promise.resolve(it.local);
@@ -312,12 +370,12 @@ function linkUrlOf(it){
   try{const u=new URL(/^[a-z][a-z\d+.-]*:(?!\d)/i.test(raw)?raw:'https://'+raw);return/^https?:$/.test(u.protocol)&&u.href.length<=2000?u.href:''}catch(e){return''}}
 /* Title, channel/site and thumbnail are kept in the item itself, so they sync with no Apps Script change. */
 const linkMeta=it=>it.tmeta&&it.turl===linkUrlOf(it)?it.tmeta:null;
-const hasLinkThumb=it=>/^data:image\//.test(it.tdata||'')&&it.turl===linkUrlOf(it);
+const hasLinkThumb=it=>(!!it.ltid||/^data:image\//.test(it.tdata||''))&&it.turl===linkUrlOf(it);
 function linkCard(it){
   const url=linkUrlOf(it);if(!url)return null;
   let x=linkMeta(it);if(!x){const u=new URL(url);x={title:u.hostname.replace(/^www\./,''),site:decodeURI(u.pathname==='/'?'':u.pathname).slice(0,120)}}   // every link gets a card, even before (or without) a preview
   return el('a',{class:'lcard',href:linkUrlOf(it),target:'_blank',rel:'noopener'},
-    hasLinkThumb(it)?el('img',{alt:'',src:it.tdata}):'',
+    hasLinkThumb(it)?linkImg(it):'',
     x?el('span',{class:'lc-info'},el('b',{},x.title||linkUrlOf(it)),el('small',{},[x.author,x.site].filter(Boolean).join(' · ')),x.desc?el('span',{},x.desc):''):'')}
 const linkDone=it=>{const x=linkMeta(it);return!!x&&!!x.title&&(hasLinkThumb(it)||x.noimg===2)};   // a missing picture stays wanted, so another computer can add it
 const LT={run:0,wait:new Set(),fail:new Map(),got:new Map(),save:Promise.resolve()};
@@ -341,7 +399,7 @@ async function readLink(id,url){
   if(b64)patch.tdata='data:image/jpeg;base64,'+b64;
   if(!b64&&JSON.stringify(patch.tmeta)===JSON.stringify(it.tmeta))return linkDone(it);   // nothing new to save
   Object.assign(it,patch);LT.got.set(id,{...patch,...(it.tdata?{tdata:it.tdata}:{})});if(!S.hold)render();
-  const send=n=>api('update',{id,patch},{quiet:true}).catch(e=>{if(n>2)console.warn('Link preview save: '+e.message);else return new Promise(ok=>setTimeout(ok,3000*n)).then(()=>send(n+1))});
+  const send=n=>api('update',{id,patch},{quiet:true}).then(j=>{const x=b64&&j&&j.items&&j.items.find(i=>i.id===id);if(x&&x.ltid){const bl=b64blob(b64,'image/jpeg');blobs[x.ltid]=Promise.resolve(bl);IDB.putBlob(x.ltid,bl);LTD.set(x.ltid,patch.tdata);const cur=S.items.find(i=>i.id===id);if(cur){cur.ltid=x.ltid;delete cur.tdata;render()}}}).catch(e=>{if(n>2)console.warn('Link preview save: '+e.message);else return new Promise(ok=>setTimeout(ok,3000*n)).then(()=>send(n+1))});
   LT.save=LT.save.then(()=>send(1));
   return linkDone(it)}
 
@@ -377,7 +435,7 @@ function quickThumb(it){
 function latestPerHub(){const by={};for(const it of HI()){if(it.type==='page')continue;const c=it.cat||'Inbox';(by[c]=by[c]||[]).push(it)}
   const m={};for(const c in by){m[c]=by[c].sort((x,y)=>(y.ts||0)-(x.ts||0)).slice(0,6).map(it=>({id:it.id,type:it.type==='file'?'file':it.type==='image'?'image':isLinkItem(it)?'link':it.type==='rich'?'rich':'text',ts:it.ts||0,
     title:it.comment||kindOf2(it),full:it.type==='image'||it.type==='file'?'':String(it.type==='rich'?(it.text||richPlainText(cleanHtml(it.html||''))):(it.text||'')).slice(0,6000),snip:it.type==='text'&&!isLinkItem(it)&&isSnippet(it.text||''),ext:it.type==='file'?ext(it.name||''):'',pending:!!it.pending,pct:it.pending&&typeof it.pct==='number'?it.pct:null,offline:!!it.pending&&(!!it.offline||!navigator.onLine),
-    thumb:it.type==='image'?quickThumb(it):hasLinkThumb(it)?it.tdata:'',preview:linkMeta(it)&&linkMeta(it).title?linkMeta(it).title:it.type==='image'||it.type==='file'?(it.name||it.type):String(it.type==='rich'?(it.text||richPlainText(cleanHtml(it.html||''))):(it.text||'')).slice(0,400)}))}return m}
+    thumb:it.type==='image'?quickThumb(it):hasLinkThumb(it)?linkThumbData(it):'',preview:linkMeta(it)&&linkMeta(it).title?linkMeta(it).title:it.type==='image'||it.type==='file'?(it.name||it.type):String(it.type==='rich'?(it.text||richPlainText(cleanHtml(it.html||''))):(it.text||'')).slice(0,400)}))}return m}
 function pushHubs(){if(!desk.quickHubs)return;try{warmQuick()}catch(e){}const latest=latestPerHub(),sig=S.cats.join('\u0001')+'\u0002'+S.cat+'\u0002'+Object.keys(latest).map(k=>k+latest[k].map(x=>x.id+x.ts+(x.thumb?1:0)+(x.pending?'p'+x.pct+(x.offline?'o':''):'')).join(',')).join('|');if(sig===hubSig)return;hubSig=sig;desk.quickHubs(S.cats.slice(),S.cat,latest)}
 const hubItems=c=>HI().filter(i=>i.cat===c&&!i.pending);
 function renderHead(){
@@ -890,7 +948,7 @@ function paintBulkBar(selected){
     el('div',{class:'bulkbar-actions'},
       el('div',{class:'bb-grp','aria-label':'Copy and export'},
         act('','copy','Copy',()=>bulkCopy(ids),'Copy text of selected items'),
-        attachments.length?act('','dl','Download',()=>bulkDownload(ids),`Download ${attachments.length} file${attachments.length===1?'':'s'}`):'',
+        act('','dl','Download',()=>bulkDownload(ids),ids.length>1?`Download ${ids.length} items as one ZIP`:'Download'),
         attachments.length?act('bulkbar-drive','folder','Drive',()=>openDriveMovePicker(attachments),'Move selected attachments into a Drive folder'):''),
       el('div',{class:'bb-grp','aria-label':'Organize'},
         act('','pin',allPinned?'Unpin':'Pin',()=>mutate('bulkupdate',{ids,patch:{pinned:!allPinned}},()=>{ids.forEach(id=>{const x=liveItem(id);if(x)x.pinned=!allPinned})})),
@@ -922,7 +980,16 @@ function foldLine(it){
   const first=(lines[0]||'').replace(/\s+/g,' ').trim().slice(0,240);
   return first+(lines.length>1?'  ⏎ '+lines.length+' lines':'')}
 /* ---- preview: one component (PreviewCard) for icon hover, Expand and Quick Add ---- */
+const ytIdOf=u=>{try{const x=new URL(u),h=x.hostname.replace(/^www\.|^m\./,'');if(h==='youtu.be')return x.pathname.slice(1,12);if(h==='youtube.com'||h==='music.youtube.com')return x.searchParams.get('v')||(/^\/(shorts|embed|live)\/([\w-]{11})/.exec(x.pathname)||[])[2]||''}catch(e){}return''};
+/* Link preview: enlarged thumbnail + video/page info (title, channel, description) + the URL; falls back to the plain card when there is nothing to show */
+function linkPreviewBody(it){
+  const url=linkUrlOf(it);if(!url)return null;
+  const box=el('div',{class:'lpv'}),yt=ytIdOf(url);
+  if(yt&&!hasLinkThumb(it)){const im=el('img',{class:'lpv-yt',alt:'',src:'https://i.ytimg.com/vi/'+yt+'/hqdefault.jpg'});im.onerror=()=>im.remove();box.append(im)}
+  const lc=linkCard(it);if(lc)box.append(lc);
+  box.append(el('div',{class:'lpv-url'},url));return box}
 function previewCardFor(it,imgUrl,body){
+  if(!body&&it.type!=='image'&&isLinkItem(it))body=linkPreviewBody(it);
   const c=PreviewCard.card({title:it.comment||kindOf2(it),meta:new Date(it.ts).toLocaleString(),image:it.type==='image'?(imgUrl||''):'',body:it.type==='image'?null:(body||cardContent(it,'card peek-view'))});
   if(body&&body.classList.contains('zipv-box'))c.classList.add('pv-zip');
   return c}
@@ -1003,7 +1070,7 @@ function card(it,T){
     const view=isFile?{label:'Preview',icon:'expand',run:()=>openViewer(it,true)}:isImg?{label:'Preview',icon:'expand',run:()=>openPreview(it)}:(isRich||doc)?{label:'Preview',icon:'expand',run:()=>openViewer(it,false)}:{label:'Expand',icon:'expand',run:()=>openPreview(it)};
     const edit=(isFile||isImg)?null:{label:isRich?'Edit HTML':doc?'Edit source':'Edit',icon:'edit',run:()=>openViewer(it,true)};
     sec('Open',[view,edit]);
-    sec('Copy & export',[isFile?null:{label:isImg?'Copy image':'Copy',icon:'copy',run:()=>copyItem(it,root)},(isFile||isImg)?{label:'Download',icon:'dl',run:()=>download(it)}:null]);
+    sec('Copy & export',[isFile?null:{label:isImg?'Copy image':'Copy',icon:'copy',run:()=>copyItem(it,root)},(isFile||isImg)?{label:'Download',icon:'dl',run:()=>download(it)}:null,S.selected.has(it.id)&&S.selected.size>1?{label:`Create ZIP from ${S.selected.size} selected`,icon:'dl',run:()=>bulkDownload([...S.selected])}:null]);
     sec('Organize',[
       {label:folded?'Unfold':'Fold',icon:'chev',run:toggleFold},
       {label:it.pinned?'Unpin':'Pin',icon:'pin',run:()=>togglePin(it.id)},
@@ -1026,7 +1093,7 @@ function card(it,T){
     window.gtdChips?gtdChips(it):'',
     it.dev?el('span',{class:'devchip',title:'Sent from '+it.dev},it.dev):'',
     el('span',{class:'ago'+(it.pending||it.qid?'':' ago-off'),'data-ts':it.ts,title:new Date(it.ts).toLocaleString()},it.qid?pendingBadge(it):it.pending?(it.pct!=null?it.pct+'%':'saving…'):ago(T?(it.deletedAt||it.ts):it.ts)),
-    folded&&linkItem&&hasLinkThumb(it)?el('img',{class:'linkthumb-sm',alt:'',src:it.tdata}):'',
+    folded&&linkItem&&hasLinkThumb(it)?linkImg(it,'linkthumb-sm'):'',
     folded?el('span',{class:'peekline'},linkItem&&linkMeta(it)&&linkMeta(it).title||foldLine(it)):el('span',{class:'sp'}),
     it.pending||it.qid?'':el('time',{class:'stamp',datetime:new Date(it.ts).toISOString(),title:new Date(it.ts).toLocaleString()},sentTime(T?(it.deletedAt||it.ts):it.ts)),
     T?daysChip(it):'',kebab);
@@ -1558,8 +1625,9 @@ const HUB_DRAG_MIME='application/x-synchub-items';
     let ids=[];try{ids=JSON.parse(e.dataTransfer.getData(HUB_DRAG_MIME))}catch(x){return}
     const cat=r.dataset.hub,items=S.items.filter(x=>ids.includes(x.id)&&x.cat!==cat&&!x.pending);if(!items.length)return;
     const done=()=>{items.forEach(x=>{x.cat=cat;S.selected.delete(x.id)})};
-    const req=items.length===1?mutate('update',{id:items[0].id,patch:{cat}},done):mutate('bulkupdate',{ids:items.map(x=>x.id),patch:{cat}},done);
-    req.then(ok=>ok&&toast(`Moved ${items.length===1?'1 item':items.length+' items'} to ${cat}`,true))})})();
+    const patch=window.gtdMovePatch?gtdMovePatch(cat):{cat},done2=()=>{items.forEach(x=>{Object.assign(x,patch);S.selected.delete(x.id)})};
+    const req=items.length===1?mutate('update',{id:items[0].id,patch},done2):mutate('bulkupdate',{ids:items.map(x=>x.id),patch},done2);
+    req.then(ok=>{if(ok&&window.gtdAfterMove)gtdAfterMove(items.map(x=>x.id),cat);return ok}).then(ok=>ok&&toast(`Moved ${items.length===1?'1 item':items.length+' items'} to ${cat}`,true))})})();
 addEventListener('dragover',e=>e.preventDefault());
 addEventListener('drop',e=>{e.preventDefault();dc=0;document.body.classList.remove('dragging');if([...e.dataTransfer.types].includes(HUB_DRAG_MIME))return;   /* moving a card between hubs never uploads anything */
   if(e.dataTransfer.files.length)dropEntries(e.dataTransfer)});
@@ -2001,7 +2069,7 @@ async function openCfg(){
   $('#startup-folder').disabled=!SET.startup_shortcut_supported;
   $('#startup-status').textContent=!SET.startup_shortcut_supported?'Only available on Windows':SET.startup_error?SET.startup_error:SET.startup_shortcut_exists?'Shortcut is in the Startup folder'+(SET.startup_dev?' (dev build: launches electron with this app folder)':''):SET.launch_at_startup?'Shortcut missing: press Save to recreate it':'Off: turn on "Launch at startup" and Save';
   $('#sdstatus').className='sd-status'+(SET.connected?'':' off');$('#sdstatus-t').textContent=SET.connected?'Connected to Google Drive':'Not connected. Paste your web app link and password.';sdTab('conn');dlg.showModal()}
-async function reload(){S.authFail=false;S.ver=null;D.cache={};D.data=null;render();paintSync();if(!SET.connected)return;if(S.view==='drive')driveGo(null);else mutate('list')}
+async function reload(){S.authFail=false;S.ver=null;S.rv=null;D.cache={};D.data=null;render();paintSync();if(!SET.connected)return;if(S.view==='drive')driveGo(null);else mutate('list')}
 $('#dx').onclick=()=>dlg.close();
 $('#sdnav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(b)sdTab(b.dataset.tab)});
 function sdTab(t){document.querySelectorAll('#sdnav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));document.querySelectorAll('.sd-pane').forEach(p=>p.classList.toggle('on',p.dataset.pane===t))}
@@ -2088,7 +2156,7 @@ addEventListener('keydown',e=>{
       ...[...sel.options].filter(o=>!o.hidden).map(o=>el('button',{type:'button',role:'option',disabled:o.disabled,class:'pop-i'+(o.value===sel.value?' on':''),
         onclick:()=>{closeMenu();if(sel.value!==o.value){sel.value=o.value;sel.dispatchEvent(new Event('input',{bubbles:true}));sel.dispatchEvent(new Event('change',{bubbles:true}))}sel.focus()}},
         el('span',{class:'context-label'},o.textContent))));
-    document.body.append(menu);
+    (([...document.querySelectorAll('dialog[open]')].pop())||document.body).append(menu);   // inside an open modal dialog (top layer), or the list would open behind it and look dead
     menu.style.width=Math.max(r.width,170)+'px';
     menu.style.left=Math.max(8,Math.min(r.left,innerWidth-menu.offsetWidth-8))+'px';
     placeDown(menu,r.bottom+6);

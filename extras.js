@@ -267,8 +267,29 @@ function bulkCopy(ids) {
   navigator.clipboard.writeText(text).then(() => toast('Copied ' + ids.length + ' item' + (ids.length === 1 ? '' : 's'), true), () => toast('Could not copy'));
 }
 async function bulkDownload(ids) {
-  const files = S.items.filter(it => ids.includes(it.id) && (it.type === 'file' || it.type === 'image') && it.fid);
-  for (const it of files) await download(it);
+  const sel = S.items.filter(it => ids.includes(it.id));
+  const files = [...new Map(sel.filter(it => (it.type === 'file' || it.type === 'image') && it.fid).map(it => [it.fid, it])).values()];
+  const texts = sel.filter(it => it.type === 'text' || it.type === 'rich');
+  if (files.length === 1 && !texts.length) return download(files[0]);
+  if (!files.length && !texts.length) return toast('Nothing to download');
+  S.busy++; toast('Preparing ZIP…', true);
+  try {
+    const used = new Set(), uniq = (n, seen = used) => { const m = /^(.*?)(\.[^.]*)?$/.exec(n); let k = n, c = 1; while (seen.has(k.toLowerCase())) k = m[1] + ' (' + (++c) + ')' + (m[2] || ''); seen.add(k.toLowerCase()); return k; };
+    const entries = [];
+    texts.forEach(it => {   // text and snippets: instant, no network
+      const body = it.type === 'rich' ? (it.text || richPlainText(cleanHtml(it.html || ''))) : (it.text || '');
+      const first = (it.comment || String(body).split('\n').find(l => l.trim()) || 'Text').trim().slice(0, 40);
+      entries.push({ name: uniq(zipSegment(first).trim() + '.txt'), bytes: new TextEncoder().encode(body) });
+    });
+    const fetched = await zipPool(files, 6, async it => {   // files: up to 6 downloads at once, cached blobs reused
+      const blob = it.size > BIG_UPLOAD ? await fetchBig(it.fid, it.size, it.name, it.mime) : await loadBlob(it.fid);
+      return { it, bytes: new Uint8Array(await blob.arrayBuffer()) };
+    });
+    fetched.forEach(({ it, bytes }) => entries.push({ name: uniq(zipSegment(it.name || 'file'), used), bytes }));
+    triggerDownload(buildZip(entries), 'sync-hub-' + stamp() + '.zip');
+    toast('Downloaded ' + entries.length + ' item' + (entries.length === 1 ? '' : 's') + ' as one ZIP', true);
+  } catch (err) { toast('Download incomplete: ' + err.message); }
+  finally { S.busy--; }
 }
 
 /* ---------- Folder drops + drop overlay label ---------- */
