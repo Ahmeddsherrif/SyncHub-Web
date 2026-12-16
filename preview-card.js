@@ -53,10 +53,18 @@
       }
       const dir = name.endsWith('/') || (attr & 0x10) !== 0;
       const mtime = new Date(1980 + (dt >> 9), ((dt >> 5) & 15) - 1, dt & 31, tm >> 11, (tm >> 5) & 63, (tm & 31) * 2).getTime();
-      out.push({ path: name.replace(/\/+$/, ''), dir, size, csize, crc, mtime });
+      out.push({ path: name.replace(/\/+$/, ''), dir, size, csize, crc, mtime, method: u16(b, p + 10), lho: u32(b, p + 42) });
       p += 46 + nl + xl + cl;
     }
     return out;
+  }
+  async function extract(bytes, e) {            // one file out of the archive: stored or deflated
+    const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), p = e.lho;
+    if (u32(b, p) !== 0x04034b50) throw new Error('Damaged ZIP entry');
+    const start = p + 30 + u16(b, p + 26) + u16(b, p + 28), data = b.subarray(start, start + e.csize);
+    if (e.method === 0) return data;
+    if (e.method !== 8) throw new Error('Unsupported compression in this ZIP');
+    return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
   }
   const TYPES = { txt: 'Text Document', md: 'Markdown File', bat: 'Windows Batch File', cmd: 'Windows Command Script', js: 'JavaScript File', json: 'JSON File', html: 'HTML Document', htm: 'HTML Document', css: 'CSS File', png: 'PNG Image', jpg: 'JPEG Image', jpeg: 'JPEG Image', gif: 'GIF Image', svg: 'SVG Image', ico: 'Icon', pdf: 'PDF Document', zip: 'ZIP Archive', exe: 'Application', dll: 'Application Extension', gitignore: 'Git Ignore Source File', gs: 'Apps Script File', docx: 'Word Document', xlsx: 'Excel Worksheet', pptx: 'PowerPoint Presentation', csv: 'CSV File', mp3: 'MP3 Audio', mp4: 'MP4 Video', py: 'Python File', ts: 'TypeScript File' };
   const typeOf = (name) => { const m = /\.([^./]+)$/.exec(name); if (!m) return 'File'; const x = m[1].toLowerCase(); return TYPES[x] || x.toUpperCase() + ' File'; };
@@ -98,6 +106,12 @@
       tr.append(nm);
       cells.forEach((c, i) => { const td = document.createElement('td'); if (i < 2) td.className = 'n'; if (i === 4) td.className = 'crc'; td.textContent = c; tr.append(td); });
       if (o.onOpen && (up || r.dir)) { tr.classList.add('go'); tr.ondblclick = tr.onclick = (ev) => { ev.stopPropagation(); o.onOpen(up ? dir.split('/').slice(0, -1).join('/') : (dir ? dir + '/' : '') + r.name); }; }
+      if (o.onFile && !up && !r.dir) {
+        tr.classList.add('go'); const path = (dir ? dir + '/' : '') + r.name;
+        const dl = document.createElement('button'); dl.type = 'button'; dl.className = 'zipv-dl'; dl.title = 'Download ' + r.name; dl.setAttribute('aria-label', 'Download ' + r.name); dl.textContent = '\u2193';
+        dl.onclick = (ev) => { ev.stopPropagation(); o.onFile(path); }; nm.append(dl);
+        tr.ondblclick = (ev) => { ev.stopPropagation(); o.onFile(path); };
+      }
       tb.append(tr);
     };
     if (dir) row(null, true);
@@ -109,5 +123,5 @@
     return wrap;
   }
   function note(text) { const d = document.createElement('div'); d.className = 'zipv-note'; d.textContent = text; return d; }
-  g.PreviewCard.zip = { entries, view, note };
+  g.PreviewCard.zip = { entries, view, note, extract };
 })(window);

@@ -3949,3 +3949,44 @@ dialog.gd-cal{width:min(344px,94vw)}
 .gchip.undated{border-style:dashed;color:var(--mute);background:transparent}
 .gchip.undated:hover{color:var(--acc);border-color:var(--acc)}
 .gchip-date:hover{filter:brightness(1.12)}
+
+.zipv-dl{margin-left:auto;flex:none;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:6px;width:20px;height:20px;line-height:1;cursor:pointer;font-size:12px;padding:0}
+.zipv-dl:hover{background:var(--acc);color:#fff}
+
+/* ===== hub folders: a Drive folder row in the hub, a Drive path bar inside ===== */
+.hf-row{margin:0}
+.hf-row .drow{--dcols:28px minmax(0,1fr) 120px 90px 110px}
+.hf-row .drow.dragging{opacity:.35}
+.hfbar{margin:0 0 12px}.hfbar[hidden]{display:none}
+.hfbar .dbar{margin-bottom:10px}
+.hf-back .drow{--dcols:28px minmax(0,1fr) 0 0 0;cursor:pointer}
+.hf-back .drow:hover{background:var(--hover)}
+@media(max-width:720px){.hf-row .drow{--dcols:28px minmax(0,1fr) auto}.hf-row .drow .m{display:none}.hf-row .drow .acts{opacity:1}.hfbar .dbar button{flex:none}.hfbar .crumbs{flex-basis:100%}}
+
+/* ===== upload tray: own box (the global aside{} sidebar rules no longer apply), fits any width ===== */
+#uptray{display:block;box-sizing:border-box;padding:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}
+#uptray .uphead{box-sizing:border-box;gap:12px}
+#uptray .uphead b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#uptray .uprow{box-sizing:border-box;cursor:default;color:var(--ink)}
+#uptray .upn small{overflow-wrap:anywhere}
+@media(max-width:720px){#uptray{left:8px;right:8px;width:auto}}
+
+.hf-back .drow.drop-target,.hfbar .crumbs button.drop-target{outline:2px dashed var(--acc);outline-offset:-2px;background:var(--hover)}
+
+/* card header always leaves room for its action icons, however many there are */
+@media(min-width:721px){
+  @container feed (min-width:380px){
+    body #hub #grid .item:not(.folded):not(.trash-item):not(.pending):has(>.bar>.ib:nth-of-type(6))>.chead{padding-right:270px!important}
+  }
+  @container feed (min-width:380px) and (max-width:620px){
+    body #hub #grid .item:not(.trash-item)>.bar .act-sep,
+    body #hub #grid .item:not(.trash-item)>.bar .ib[title="Download"],
+    body #hub #grid .item:not(.trash-item)>.bar .ib[title^="Move to Drive"]{display:none!important}
+    body #hub #grid .item:not(.folded):not(.trash-item):not(.pending)>.chead{padding-right:176px!important}
+  }
+}
+@media(min-width:721px) and (hover:hover){
+  @container feed (min-width:621px){
+    body #hub #grid .item:not(.folded):not(.trash-item):not(.pending):has(>.bar>.ib:nth-of-type(6))>.chead{padding-right:240px!important}
+  }
+}

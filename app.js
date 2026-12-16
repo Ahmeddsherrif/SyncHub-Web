@@ -614,7 +614,7 @@ function renderSide(){
   mlFilter();if(hadML)ML.inp.focus();
   $('#side').classList.toggle('collapsed',S.sideCollapsed&&!MOBILE.matches)}
 function viewBtn(v,l,ic,n){return el('button',{class:'navbtn'+(S.view===v?' on':''),title:l,onclick:()=>{if(v!=='hub')S.selected.clear();if(S.view!==v){S.q='';$('#q').value=''}S.view=v;render();if(v==='drive')driveGo(D.id);if(v==='folders')desk.sync.list().then(x=>{FS=x;render()});if(v==='trash')loadTrash();if(v==='logs'){LOGS.follow=true;syncFollow();loadLogs()}}},icon(ic,18),el('span',{class:'nav-label'},l),n?el('span',{class:'n'+(v==='folders'&&FS.some(f=>f.status==='error')?' bad':'')},n):'')}
-function openHub(c){c=c||'';ML.inp.value='';S.view='hub';S.cat=c;S.type='all';S.dev='';S.q='';S.selected.clear();$('#q').value='';localStorage.setItem('sh_hub',c);render()}
+function openHub(c){c=c||'';S.folder='';ML.inp.value='';S.view='hub';S.cat=c;S.type='all';S.dev='';S.q='';S.selected.clear();$('#q').value='';localStorage.setItem('sh_hub',c);render()}
 /* ---- group / sort for the hub list ---- */
 const HG={none:['No grouping','None'],act:['By date','Date']};
 const HS={old:['Oldest first','Oldest'],new:['Newest first','Newest'],az:['Name A to Z','A–Z'],za:['Name Z to A','Z–A'],most:['Most items','Largest'],recent:['Recently active','Recent']};
@@ -816,7 +816,7 @@ const label=i=>(i.name||i.text||'').trim().split('\n')[0].toLowerCase();
 function sorter(){
   const base=S.srt==='old'?(a,b)=>a.ts-b.ts:S.srt==='az'?(a,b)=>label(a).localeCompare(label(b),undefined,{numeric:true}):S.srt==='za'?(a,b)=>label(b).localeCompare(label(a),undefined,{numeric:true}):(a,b)=>b.ts-a.ts;
   return base}
-const groupOf=it=>S.grp==='none'?'Items':S.grp==='type'?(isLinkItem(it)?'Links':it.type==='file'?'Files':it.type==='image'?'Images':'Text'):bucket(it);
+const groupOf=it=>S.grp==='none'?'Items':S.grp==='type'?(it.type==='folder'?'Files':isLinkItem(it)?'Links':it.type==='file'?'Files':it.type==='image'?'Images':'Text'):bucket(it);
 function parseHubSearch(query){
   const terms=[],filters={},tokens=/([a-z]+):"([^"]+)"|([a-z]+):(\S+)|"([^"]+)"|(\S+)/gi;
   const supported=new Set(['hub','type','lang','label','is','date','size']);
@@ -872,16 +872,18 @@ function renderHub(){
     sndr.replaceChildren(...(names.length>1||names.some(Boolean)?[el('button',{class:'snd'+(!S.dev?' on':''),type:'button',onclick:()=>{S.dev='';S.selected.clear();render()}},'Everyone',el('small',{},base.length)),...names.map(d=>el('button',{class:'snd'+(S.dev===d&&d?' on':''),type:'button',title:d||'Saved before device names existed',onclick:()=>{S.dev=d||'\u0000';S.selected.clear();render()}},d||'Older',el('small',{},sc(d))))]:[]));
     sndr.querySelectorAll('.snd').forEach((b,i)=>{if(i>0&&S.dev==='\u0000'&&names[i-1]==='')b.classList.add('on')});
     if(!sndr.children.length)sndr.replaceChildren(el('p',{class:'snd-none'},'No sender info yet. New snippets are tagged with the device name once Code.gs is redeployed and a name is set in Settings.'))}
-  const list=base.filter(i=>tm(i,S.type)&&(!S.dev||(S.dev==='\u0000'?!i.dev:i.dev===S.dev))).sort(sorter());
-  $('#select-visible').onclick=()=>{if(list.length&&list.every(it=>S.selected.has(it.id)))list.forEach(it=>S.selected.delete(it.id));else list.forEach(it=>S.selected.add(it.id));keepScroll(render)};
-  $('#select-visible').hidden=!list.length;
-  $('#select-visible').textContent=list.length&&list.every(it=>S.selected.has(it.id))?'Clear selection':'Select visible';
+  let list=base.filter(i=>tm(i,S.type)&&(!S.dev||(S.dev==='\u0000'?!i.dev:i.dev===S.dev))).sort(sorter());
+  if(window.HF)list=HF.arrange(list,q);   // items of one folder collapse into a folder card; an open folder shows only its items
+  const selList=list.flatMap(i=>i.type!=='folder'?[i]:i.ids.map(id=>S.items.find(x=>x.id===id)).filter(x=>x&&!x.pending));
+  $('#select-visible').onclick=()=>{if(selList.length&&selList.every(it=>S.selected.has(it.id)))selList.forEach(it=>S.selected.delete(it.id));else selList.forEach(it=>S.selected.add(it.id));keepScroll(render)};
+  $('#select-visible').hidden=!selList.length;
+  $('#select-visible').textContent=selList.length&&selList.every(it=>S.selected.has(it.id))?'Clear selection':'Select visible';
   $('#trash-fold-all').onclick=()=>tFoldAll(true);$('#trash-unfold-all').onclick=()=>tFoldAll(false);
-  S.vis=list.map(i=>i.id);
-  paintBulkBar(list.filter(it=>S.selected.has(it.id)));
+  S.vis=selList.map(i=>i.id);
+  paintBulkBar(selList.filter(it=>S.selected.has(it.id)));
   const els=[],seen=new Set(),catSig=S.cat,groups={};
   for(const it of list){
-    const sig=JSON.stringify(it)+catSig+S.selected.has(it.id)+isFolded(it.id);let c=CE.get(it.id);
+    const sig=JSON.stringify(it)+catSig+S.selected.has(it.id)+isFolded(it.id)+(it.type==='folder'?it.ids.filter(id=>S.selected.has(id)).length:'');let c=CE.get(it.id);
     if(!c||c.sig!==sig){c={sig,el:card(it)};CE.set(it.id,c)}
     seen.add(it.id);const g=groupOf(it);(groups[g]||(groups[g]=[])).push(c.el)}
   for(const k of [...CE.keys()])if(!seen.has(k))CE.delete(k);
@@ -895,7 +897,7 @@ function renderHub(){
     el('div',{class:'big'},icon(SET.connected?'hub':'gear',26)),
     SET.connected?(q||S.type!=='all'?[el('b',{},'No matches'),el('p',{},'Try a different search or filter.')]:[el('b',{},'Nothing here yet'),el('p',{},'Press Ctrl+V anywhere to save your clipboard, drop files onto the window, or type in the box below.')])
       :[el('b',{},'Connect your Google Drive'),el('p',{},'Open Settings and paste your Apps Script web app URL and passcode.'),el('button',{class:'pri',onclick:()=>openCfg()},'Open Settings')]  )]));
-  paintPinBar(base);
+  paintPinBar(base);if(window.HF)HF.paintBar();
   if(stick)toBottom(feed)}
 var chatStick=true,holdStick=false;
 /* re-render without moving the feed: selecting / unselecting must never scroll the chat */
@@ -972,6 +974,16 @@ function cardContent(it,variant){
   const box=el('div',{class:'zipv-box zipv-inline'},PreviewCard.zip.note('Reading archive…'));   // ZIP: the same file list as the preview, loaded when scrolled into view
   lazyImg(box,()=>previewBodyFor(it,true).then(b=>box.replaceChildren(...b.childNodes)));
   return el('div',{class:'file-zip'},chip,box)}
+const FILE_TEXT_LINES=300;   // the preview shows the start of a long file; Expand opens all of it
+async function textFilePreview(it){
+  try{
+    const blob=it.local?await (await fetch(it.local)).blob():await loadBlob(it.fid);
+    const lines=(await blob.text()).split(/\r?\n/),text=lines.slice(0,FILE_TEXT_LINES).join('\n');
+    const box=el('div',{class:'file-text'},snippetView(text,'auto','card peek-view',snippetHighlight(text,'auto',it.name,it.mime||'')));
+    if(lines.length>FILE_TEXT_LINES)box.append(el('p',{class:'preview-note'},`First ${FILE_TEXT_LINES} of ${lines.length} lines.`));
+    return box
+  }catch(e){return el('p',{class:'preview-note'},'Could not load the text: '+e.message)}
+}
 /* One-line summary shown on a folded card */
 function foldLine(it){
   if(it.type==='file')return it.name+' · '+fmtSize(it.size||0);
@@ -1003,10 +1015,15 @@ function zipEntriesFor(it){
     return PreviewCard.zip.entries(new Uint8Array(await blob.arrayBuffer()))})().catch(e=>{ZIPLIST.delete(it.id);throw e}));
   return ZIPLIST.get(it.id)}
 async function previewBodyFor(it,interactive){   // null = the normal card content
+  if(isTextFileItem(it))return textFilePreview(it);
   if(!isZipItem(it))return null;
   const box=el('div',{class:'zipv-box'});
   try{const entries=await zipEntriesFor(it);
-    const show=dir=>box.replaceChildren(PreviewCard.zip.view({name:it.name,entries,dir,onOpen:interactive?show:null}));
+    const onFile=async path=>{try{const e=entries.find(x=>x.path===path&&!x.dir);if(!e)return;toast('Preparing “'+path.split('/').pop()+'”…',true);
+      const blob=it.local?await (await fetch(it.local)).blob():await loadBlob(it.fid);
+      const bytes=await PreviewCard.zip.extract(new Uint8Array(await blob.arrayBuffer()),e);
+      triggerDownload(new Blob([bytes]),path.split('/').pop());toast('Downloaded “'+path.split('/').pop()+'”',true)}catch(err){toast('Could not download: '+err.message)}};
+    const show=dir=>box.replaceChildren(PreviewCard.zip.view({name:it.name,entries,dir,onOpen:interactive?show:null,onFile:interactive?onFile:null}));
     show('')}
   catch(e){box.replaceChildren(PreviewCard.zip.note(e.message||'Could not read this ZIP'))}
   return box}
@@ -1045,15 +1062,18 @@ function waUp(it){
     onclick:e=>{e.stopPropagation();stuck?(j.status==='interrupted'?UP.pick(j.id):j.status==='failed'?UP.retry(j.id):UP.resume(j.id)):UP.cancel(j.id)}},icon(stuck?'sync':'x',16));
   return el('div',{class:'wa-upwrap'},b,el('small',{},stuck?(j.status==='failed'?'Failed':'Paused'):(it.size?fmtSize(Math.round(it.size*p/100))+' / '+fmtSize(it.size):p+'%')))}
 function card(it,T){
+  if(it&&it.type==='folder'&&window.HF)return HF.card(it);
   let root;   // declared up front: menus and the action bar read it lazily and must never hit the temporal dead zone
   let body,ct;
   const txt=it.type==='text',multi=txt&&isSnippet(it.text);   // logs, tables, code: keep columns, scroll sideways like Notion
   const folded=(T?isTFolded(it.id):isFolded(it.id))&&!it.pending;
   if(!folded)body=cardContent(it);
   // single click copies (after a short wait, so a double click can open the editor instead)
-  const box=folded?null:el('div',{class:'body '+it.type,ondblclick:e=>{if(it.pending||e.target.closest('a,textarea,button,input,select,.zipv,.vp'))return;e.stopPropagation();getSelection().removeAllRanges();it.type==='file'?download(it):copyItem(it,root)}},body);
+  const box=folded?null:el('div',{class:'body '+it.type,ondblclick:e=>{if(it.pending||e.target.closest('a,textarea,button,input,select,.zipv,.vp'))return;e.stopPropagation();getSelection().removeAllRanges();isTextFileItem(it)?openViewer(it,true):it.type==='file'?download(it):copyItem(it,root)}},body);
   const editable=txt||it.type==='rich';
   const previewable=it.type==='rich'||txt&&!!textDocumentKind(it.text);
+  // ZIPs and audio keep their own preview; every other uploaded file opens in the full file viewer
+  const openFile=()=>it.pending||isZipItem(it)||window.isAudioItem&&isAudioItem(it)?openPreview(it):openViewer(it);
   const linkItem=isLinkItem(it),kindC=linkItem?'link':(window.isAudioItem&&isAudioItem(it))?'audio':it.type==='image'?'image':it.type==='file'?'file':it.type==='rich'?'text':isSnippet(it.text||'')?'snippet':'text';
   const lc=box&&linkItem&&linkCard(it);if(lc)box.prepend(lc);
   const check=el('input',{type:'checkbox','aria-label':'Select '+(it.comment||it.name||kindOf2(it)),checked:(T?S.trashSelected:S.selected).has(it.id),disabled:!!it.pending,onclick:e=>{
@@ -1067,9 +1087,10 @@ function card(it,T){
     if(T)return trashMenu(it,folded,toggleFold,root);
     const A=[],TONE={Open:'#5a7cf0','Copy & export':'#22a45d',Organize:'#e08a14'},sec=(t,list)=>{list=list.filter(Boolean);if(!list.length)return;if(A.length)A.push('-');A.push({heading:t,tone:TONE[t]},...list.map(i=>({tone:TONE[t],...i})))};
     const isFile=it.type==='file',isImg=it.type==='image',isRich=it.type==='rich',doc=!isFile&&!isImg&&!isRich&&textDocumentKind(it.text);
-    const view=isFile?{label:'Preview',icon:'expand',run:()=>openViewer(it,true)}:isImg?{label:'Preview',icon:'expand',run:()=>openPreview(it)}:(isRich||doc)?{label:'Preview',icon:'expand',run:()=>openViewer(it,false)}:{label:'Expand',icon:'expand',run:()=>openPreview(it)};
-    const edit=(isFile||isImg)?null:{label:isRich?'Edit HTML':doc?'Edit source':'Edit',icon:'edit',run:()=>openViewer(it,true)};
+    const view=isFile?{label:'Preview',icon:'expand',run:()=>openFile()}:isImg?{label:'Preview',icon:'expand',run:()=>openPreview(it)}:(isRich||doc)?{label:'Preview',icon:'expand',run:()=>openViewer(it,false)}:{label:'Expand',icon:'expand',run:()=>openPreview(it)};
+    const edit=isFile&&isTextFileItem(it)?{label:'Edit',icon:'edit',run:()=>openViewer(it,true)}:(isFile||isImg)?null:{label:isRich?'Edit HTML':doc?'Edit source':'Edit',icon:'edit',run:()=>openViewer(it,true)};
     sec('Open',[view,edit]);
+    sec('Folder',[it.fld?{label:'Remove from folder',icon:'x',run:()=>mutate('update',{id:it.id,patch:{fld:'',fldName:''}},()=>{it.fld='';it.fldName=''})}:null]);
     sec('Copy & export',[isFile?null:{label:isImg?'Copy image':'Copy',icon:'copy',run:()=>copyItem(it,root)},(isFile||isImg)?{label:'Download',icon:'dl',run:()=>download(it)}:null,S.selected.has(it.id)&&S.selected.size>1?{label:`Create ZIP from ${S.selected.size} selected`,icon:'dl',run:()=>bulkDownload([...S.selected])}:null]);
     sec('Organize',[
       {label:folded?'Unfold':'Fold',icon:'chev',run:toggleFold},
@@ -1099,7 +1120,8 @@ function card(it,T){
     T?daysChip(it):'',kebab);
   const bar=T?trashBar(it,()=>root):el('div',{class:'bar'},
     it.type!=='file'?ib('copy','Copy',()=>copyItem(it,root),'acc'):'',
-    ib('expand','Expand',()=>openPreview(it)),
+    ib('expand','Expand',()=>it.type==='file'?openFile():openPreview(it)),
+    isTextFileItem(it)?ib('edit','Edit',()=>openViewer(it,true)):'',
     editable?ib('edit',previewable?'Open':'Edit',()=>openViewer(it,!previewable)):'',
     !editable?ib('dl','Download',()=>download(it)):'',
     it.type==='file'||it.type==='image'?ib('folder','Move to Drive folder',()=>openDriveMovePicker(it)):'',
@@ -1108,7 +1130,8 @@ function card(it,T){
     el('i',{class:'act-sep','aria-hidden':'true'}),
     ib('trash','Move to Trash',()=>softDel(it),'del'));
   root=el('div',{class:'item k-'+kindC+(folded?' folded':'')+(multi||(editable&&(it.text||'').length>140)?' wide':'')+(it.pinned?' pinned':'')+(window.gtdClass?gtdClass(it):'')+(it.pending?' pending':'')+(it.qid?' queued':'')+(T?' trash-item'+(S.trashSelected.has(it.id)?' selected':''):''),'aria-haspopup':'menu','data-id':it.id},head,box||'',it.pending?'':bar,it.pending&&window.UP?waUp(it):'',it.pending&&it.pct!=null?el('div',{class:'ring',style:'--p:'+it.pct,role:'progressbar','aria-label':'Uploading','aria-valuemin':'0','aria-valuemax':'100','aria-valuenow':String(it.pct)},it.pct+'%'):'');
-  previewTrigger(root.querySelector('.tbadge'),it);   // saving / queued items preview too
+  previewTrigger(root.querySelector('.tbadge'),it);
+  const thumb=(isTextFileItem(it)||isZipItem(it))&&root.querySelector('.body .ftag');if(thumb)previewTrigger(thumb,it);   // saving / queued items preview too
   /* hover preview lives on the type icon only; double-click the label to rename it */
   const labelEl=root.querySelector('.tlabel');
   if(labelEl&&!it.pending&&!T){
@@ -1134,6 +1157,7 @@ function card(it,T){
       if(!root.draggable)return;
       const ids=S.selected.has(it.id)?[...S.selected]:[it.id];
       e.dataTransfer.setData(HUB_DRAG_MIME,JSON.stringify(ids));e.dataTransfer.effectAllowed='move';
+      if(S.items.some(x=>x.fld&&ids.includes(x.id)))e.dataTransfer.setData(FOLDER_OUT_MIME,'1');
       const n=ids.length,ghost=el('div',{class:'hub-drag-ghost'},icon(TI[it.type]||'text',14),n>1?`${n} items`:(it.comment||kindOf2(it)));
       document.body.append(ghost);e.dataTransfer.setDragImage(ghost,14,14);setTimeout(()=>ghost.remove(),0);
       hidePreview();root.classList.add('dragging');document.body.classList.add('hub-dnd')});
@@ -1522,16 +1546,21 @@ async function saveRich(html,text){chatStick=true;
 async function uploadFiles(files,cat){
   if(S.view==='drive')return driveUpload(files);
   cat=S.cats.includes(cat)?cat:catNow();if(!cat){NOHUB();return}
+  files=[...files];const uid=()=>crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2);
+  const loose=files.filter(f=>!f._fld),folders=new Map();   // several loose files, or a dropped folder, become one hub folder of separate items
+  const cur=S.folder&&window.HF&&S.items.some(i=>i.fld===S.folder)?{id:S.folder,name:HF.nameOf(S.folder)}:null;   // an open folder: anything added now goes into it
+  const folderOf=f=>{if(!f._fld&&cur)return cur;const n=f._fld||(loose.length>1?'Folder '+stamp():'');if(!n)return null;const k=f._fld?'d:'+n:'loose';if(!folders.has(k))folders.set(k,{id:uid(),name:n});return folders.get(k)};
   for(const f of files){
-    const name=f.name&&f.name!=='image.png'?f.name:`pasted-${stamp()}.${(f.type.split('/')[1]||'bin').split('+')[0]}`;
+    const fo=folderOf(f),name=f.name&&f.name!=='image.png'?f.name:`pasted-${stamp()}.${(f.type.split('/')[1]||'bin').split('+')[0]}`;
     const tmp={id:'tmp'+Math.random(),type:f.type.startsWith('image/')?'image':'file',name,size:f.size,cat,ts:Date.now(),pending:true,local:URL.createObjectURL(f)};
+    if(fo){tmp.fld=fo.id;tmp.fldName=fo.name}
     S.items.unshift(tmp);render();
-    UP.add({file:f,name,kind:'hub',cat,tmpId:tmp.id})}}
+    UP.add({file:f,name,kind:'hub',cat,tmpId:tmp.id,fld:fo?fo.id:'',fldName:fo?fo.name:''})}}
 async function pasteClipFiles(){
   try{const r=await desk.clipFiles();
     const files=[];
     for(const x of r.items){
-      if(x.kind==='folder'){toast('Zipping “'+x.name+'”…',true);try{files.push(await zipFolderFiles(x.name,x.files||[]))}catch(err){toast(err.message)}}   // same zip as dragging a folder in
+      if(x.kind==='folder')files.push(...folderFiles(x.name,(x.files||[]).map(f=>({path:f.path,bytes:f.bytes}))))   // same folder as dragging one in
       else files.push(new File([x.bytes],x.name,{type:x.type||''}))}
     if(files.length)uploadFiles(files);
     if(r.skipped)toast(r.skipped+(r.skipped>1?' items were':' item was')+' skipped (over 500 MB can’t be pasted)');
@@ -1615,19 +1644,39 @@ const fromOutside=e=>e.dataTransfer&&[...e.dataTransfer.types].includes('Files')
 addEventListener('dragenter',e=>{if(!fromOutside(e))return;e.preventDefault();dc++;document.body.classList.add('dragging')});
 addEventListener('dragleave',e=>{if(!fromOutside(e))return;if(--dc<=0){dc=0;document.body.classList.remove('dragging')}});
 const HUB_DRAG_MIME='application/x-synchub-items';
+const FOLDER_OUT_MIME='application/x-synchub-out-of-folder';   // set when single items (not a whole folder card) are dragged
+/* Move items to a hub. `unfold` also takes them out of their folder; a dragged folder card keeps its folder. */
+async function moveItems(ids,cat,unfold){
+  const items=S.items.filter(x=>ids.includes(x.id)&&!x.pending&&(x.cat!==cat&&cat!==null||unfold&&x.fld));if(!items.length)return;
+  const base=cat===null?{}:window.gtdMovePatch?gtdMovePatch(cat):{cat},patch=unfold?{...base,fld:'',fldName:''}:base;
+  const apply1=list=>()=>list.forEach(x=>{Object.assign(x,cat===null||x.cat===cat?{fld:'',fldName:''}:patch);S.selected.delete(x.id)});
+  let ok=true;
+  // bulkupdate on the server ignores folder fields, so leaving a folder is saved item by item
+  if(unfold||items.length===1){for(const x of items){const p=cat===null||x.cat===cat?{fld:'',fldName:''}:patch;ok=await mutate('update',{id:x.id,patch:p},apply1([x]))&&ok}}
+  else ok=await mutate('bulkupdate',{ids:items.map(x=>x.id),patch},apply1(items));
+  if(!ok)return;
+  if(cat!==null&&window.gtdAfterMove)gtdAfterMove(items.map(x=>x.id),cat);
+  const n=items.length===1?'1 item':items.length+' items';
+  toast(cat===null?`Removed ${n} from the folder`:`Moved ${n} to ${cat}`,true)}
+/* The "Back to" row and breadcrumb of an open folder accept dragged items: that takes them out of the folder. */
+function folderDropTarget(node){
+  const ok=e=>[...e.dataTransfer.types].includes(FOLDER_OUT_MIME);
+  node.addEventListener('dragover',e=>{if(!ok(e))return;e.preventDefault();e.stopPropagation();e.dataTransfer.dropEffect='move';node.classList.add('drop-target')});
+  node.addEventListener('dragleave',e=>{if(!node.contains(e.relatedTarget))node.classList.remove('drop-target')});
+  node.addEventListener('drop',e=>{if(!ok(e))return;e.preventDefault();e.stopPropagation();node.classList.remove('drop-target');document.body.classList.remove('hub-dnd');
+    let ids=[];try{ids=JSON.parse(e.dataTransfer.getData(HUB_DRAG_MIME))}catch(x){return}
+    moveItems(ids,null,true)})}
 /* Sidebar hubs accept dragged snippets. */
 (()=>{const side=document.getElementById('side');if(!side)return;
   const hubOf=e=>{const r=e.target.closest&&e.target.closest('.cat[data-hub]');return r&&[...e.dataTransfer.types].includes(HUB_DRAG_MIME)?r:null};
-  side.addEventListener('dragover',e=>{const r=hubOf(e);if(!r)return;e.preventDefault();e.dataTransfer.dropEffect=r.dataset.hub===S.cat?'none':'move';
-    side.querySelectorAll('.cat.drop-target').forEach(x=>x!==r&&x.classList.remove('drop-target'));if(r.dataset.hub!==S.cat)r.classList.add('drop-target')});
+  // the current hub is a valid target only for items that are inside a folder
+  const useless=(e,r)=>r.dataset.hub===S.cat&&![...e.dataTransfer.types].includes(FOLDER_OUT_MIME);
+  side.addEventListener('dragover',e=>{const r=hubOf(e);if(!r)return;e.preventDefault();e.dataTransfer.dropEffect=useless(e,r)?'none':'move';
+    side.querySelectorAll('.cat.drop-target').forEach(x=>x!==r&&x.classList.remove('drop-target'));if(!useless(e,r))r.classList.add('drop-target')});
   side.addEventListener('dragleave',e=>{const r=e.target.closest&&e.target.closest('.cat[data-hub]');if(r&&!r.contains(e.relatedTarget))r.classList.remove('drop-target')});
   side.addEventListener('drop',e=>{const r=hubOf(e);if(!r)return;e.preventDefault();e.stopPropagation();r.classList.remove('drop-target');document.body.classList.remove('hub-dnd');
     let ids=[];try{ids=JSON.parse(e.dataTransfer.getData(HUB_DRAG_MIME))}catch(x){return}
-    const cat=r.dataset.hub,items=S.items.filter(x=>ids.includes(x.id)&&x.cat!==cat&&!x.pending);if(!items.length)return;
-    const done=()=>{items.forEach(x=>{x.cat=cat;S.selected.delete(x.id)})};
-    const patch=window.gtdMovePatch?gtdMovePatch(cat):{cat},done2=()=>{items.forEach(x=>{Object.assign(x,patch);S.selected.delete(x.id)})};
-    const req=items.length===1?mutate('update',{id:items[0].id,patch},done2):mutate('bulkupdate',{ids:items.map(x=>x.id),patch},done2);
-    req.then(ok=>{if(ok&&window.gtdAfterMove)gtdAfterMove(items.map(x=>x.id),cat);return ok}).then(ok=>ok&&toast(`Moved ${items.length===1?'1 item':items.length+' items'} to ${cat}`,true))})})();
+    moveItems(ids,r.dataset.hub,[...e.dataTransfer.types].includes(FOLDER_OUT_MIME))})})();
 addEventListener('dragover',e=>e.preventDefault());
 addEventListener('drop',e=>{e.preventDefault();dc=0;document.body.classList.remove('dragging');if([...e.dataTransfer.types].includes(HUB_DRAG_MIME))return;   /* moving a card between hubs never uploads anything */
   if(e.dataTransfer.files.length)dropEntries(e.dataTransfer)});
@@ -1715,6 +1764,10 @@ function showPreviewText(text,file,mime){
   }
   fitPreview();updatePreviewControls()
 }
+/* Files can be edited from the Drive view and from any hub (not from Trash). */
+function canEditPreview(){return S.view==='drive'||!!(previewFile&&previewFile.hub)}
+/* A hub file that opens in the text viewer / editor */
+function isTextFileItem(it){return it.type==='file'&&!!it.fid&&!it.pending&&!isZipItem(it)&&!(window.isAudioItem&&isAudioItem(it))&&(it.size||0)<=BIG_PREVIEW&&isTextPreview(it.name||'',it.mime||'')}
 function updatePreviewControls(){
   if(!previewHeader)return;
   const isDocument=previewText!==null&&isDocumentFile(previewFile&&previewFile.name,previewMime);
@@ -1731,9 +1784,9 @@ function updatePreviewControls(){
     if(select&&text!==null)updateLanguageOption(select,text,previewFile&&previewFile.name,previewMime)
   }
   const edit=previewHeader.querySelector('.preview-edit');
-  if(edit)edit.hidden=previewText===null||isDocument||S.view!=='drive';
+  if(edit)edit.hidden=previewText===null||!canEditPreview()||previewEditing;
   const save=previewHeader.querySelector('.preview-save');
-  if(save)save.hidden=!previewEditing||S.view!=='drive';
+  if(save)save.hidden=!previewEditing||!canEditPreview();
   const cancel=previewHeader.querySelector('.preview-cancel');
   if(cancel)cancel.hidden=!previewEditing||isDocument;
 }
@@ -1743,7 +1796,7 @@ function setPreviewEditing(editing){
   previewEditing=editing;
   if(editing){
     const editor=hlEditor(previewText,{
-      onSave:S.view==='drive'?saveDrivePreview:null,
+      onSave:canEditPreview()?saveDrivePreview:null,
       highlightText:text=>snippetHighlight(text,previewMode,previewFile.name,previewMime),
       lineNumbers:true,fit:true
     });
@@ -1751,7 +1804,7 @@ function setPreviewEditing(editing){
     let pt=0;editor.ta.addEventListener('input',()=>{clearTimeout(pt);pt=setTimeout(()=>{updatePreviewControls();fitPreview()},editor.ta.value.length>6000?400:0)});
     editor.ta.classList.add('preview-edit-ta');
     editor.ta.setAttribute('aria-label','File contents');
-    if(S.view!=='drive')editor.ta.readOnly=true;
+    if(!canEditPreview())editor.ta.readOnly=true;
     editor.ta.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();isDocumentFile(previewFile.name,previewMime)?setDocumentFileView('preview'):setPreviewEditing(false)}});
     body.classList.add('edit');
     body.replaceChildren(editor.root);fitPreview();
@@ -1779,8 +1832,14 @@ async function saveDrivePreview(){
   const token=previewToken;
   save.disabled=true;
   try{
-    const ok=await driveMut('dwrite',{id:previewFile.id,text});
-    if(!ok)return;
+    const file=previewFile;
+    if(file.hub){
+      try{await api('dwrite',{id:file.id,text})}catch(e){toast('Could not save: '+e.message);return}
+      // drop the cached copy so preview, copy and download show the new content
+      const blob=new Blob([text],{type:previewMime||'text/plain'});
+      blobs[file.id]=Promise.resolve(blob);IDB.putBlob(file.id,blob);delete urls[file.id];
+      const item=S.items.find(i=>i.fid===file.id);if(item){item.size=blob.size;delete item.local;CE.delete(item.id);render()}
+    }else if(!await driveMut('dwrite',{id:file.id,text}))return;
     previewText=text;
     if(token!==previewToken)return;
     if(isDocumentFile(previewFile.name,previewMime)){previewEditor.paint();toast('Saved to Drive',true);return}
@@ -1809,6 +1868,7 @@ function parseCsvPreview(text){
 function openFilePreview(file){
   clearPreviewUrl();
   previewHeader=null;previewCopy=null;
+  const wantEdit=!!file.edit;
   previewFile=file;previewText=null;previewMime='';previewEditing=false;previewMode='auto';previewDisplay='preview';previewEditor=null;
   previewDialog.classList.remove('content-sized');
   const token=++previewToken;
@@ -1823,7 +1883,7 @@ function openFilePreview(file){
         onchange:e=>{previewMode=e.target.value;if(previewEditing&&previewEditor){previewEditor.paint();updatePreviewControls()}else if(previewText!==null)showPreviewText(previewText,previewFile,previewMime)}
       },...languageOptions('auto','','')))),
       el('button',{class:'vib preview-copy',title:'Copy','aria-label':'Copy',hidden:true,onclick:copyPreview},icon('copy',18)),
-      el('button',{class:'vib preview-edit',title:'Edit','aria-label':'Edit',hidden:true,onclick:()=>setPreviewEditing(true)},icon('edit',18)),
+      el('button',{class:'vib preview-edit',title:'Edit','aria-label':'Edit',hidden:true,onclick:()=>isDocumentFile(previewFile.name,previewMime)?setDocumentFileView('code'):setPreviewEditing(true)},icon('edit',18)),
       el('button',{class:'vib preview-save go',title:'Save to Drive','aria-label':'Save to Drive',hidden:true,onclick:saveDrivePreview},icon('check',18)),
       el('button',{class:'vib preview-cancel',title:'Cancel editing','aria-label':'Cancel editing',hidden:true,onclick:()=>setPreviewEditing(false)},icon('x',18)),
       el('button',{class:'vib',title:'Download','aria-label':'Download',onclick:()=>download({fid:file.id,name:file.name,mime:file.mime,size:file.size})},icon('dl',18)),
@@ -1869,6 +1929,7 @@ function openFilePreview(file){
           previewText=text;previewMime=mime;previewDisplay=isDocumentFile(file.name,mime)?'preview':'code';
           if(previewFile)previewFile={...previewFile,mime};
           showPreviewText(text,file,mime);
+          if(wantEdit&&canEditPreview()){isDocumentFile(file.name,mime)?setDocumentFileView('code'):setPreviewEditing(true)}
         }else if(mime.startsWith('audio/')||mime.startsWith('video/')){
           previewUrl=URL.createObjectURL(blob);
           body.replaceChildren(el(mime.startsWith('audio/')?'audio':'video',{class:'preview-media',src:previewUrl,controls:true}));
@@ -1878,7 +1939,7 @@ function openFilePreview(file){
   })()}
 function openViewer(it,edit=false,readOnly=false){
   if(it.pending)return;
-  if(it.type==='file'){openFilePreview({id:it.fid,name:it.name,mime:it.mime,size:it.size});return}
+  if(it.type==='file'){openFilePreview({id:it.fid,name:it.name,mime:it.mime,size:it.size,hub:!readOnly,edit:edit&&!readOnly});return}
   VM.id=it.id;VM.readOnly=readOnly;VM.contentMode=(it.type==='rich'||it.type==='text'&&textDocumentKind(it.text))&&edit?'code':'preview';VM.editing=!!edit&&!readOnly&&(it.type==='text'||it.type==='rich');
   paintVHead();paintVBody();if(!$v().open)$v().showModal();focusEditor();
   requestAnimationFrame(fitViewer)}

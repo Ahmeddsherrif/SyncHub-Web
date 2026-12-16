@@ -40,7 +40,7 @@ const UP = (() => {
   const KEY = 'sh_jobs', jobs = [], subs = new Set(), PAUSE = {}, CANCEL = {};
   let running = null, collapsed = false;
   const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
-  const meta = j => ({ id: j.id, name: j.name, size: j.size, mime: j.mime, kind: j.kind, cat: j.cat, parent: j.parent, session: j.session || null, offset: j.offset || 0, status: j.status, error: j.error || '', pct: j.pct || 0, ts: j.ts });
+  const meta = j => ({ id: j.id, name: j.name, size: j.size, mime: j.mime, kind: j.kind, cat: j.cat, parent: j.parent, fld: j.fld || '', fldName: j.fldName || '', itemId: j.itemId || '', session: j.session || null, offset: j.offset || 0, status: j.status, error: j.error || '', pct: j.pct || 0, ts: j.ts });
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(jobs.filter(j => j.status !== 'done').map(meta))); } catch (e) {} };
   const emit = () => { subs.forEach(f => { try { f(); } catch (e) {} }); try { paintSync(); } catch (e) {} };
   const find = id => jobs.find(j => j.id === id);
@@ -66,8 +66,14 @@ const UP = (() => {
 
   async function finish(j, fid, b64, thumb) {
     if (j.kind === 'hub') {
-      const res = await api('upload', fid ? { name: j.name, mime: j.mime, fid, cat: j.cat, thumb } : { name: j.name, mime: j.mime, b64, cat: j.cat, thumb }, { quiet: true });
-      removeTmp(j); apply(res); toast('Saved to Hub', true);
+      const ex = j.itemId ? { id: j.itemId, ...(j.fld ? { fld: j.fld, fldName: j.fldName } : {}) } : {};
+      const res = await api('upload', fid ? { name: j.name, mime: j.mime, fid, cat: j.cat, thumb, ...ex } : { name: j.name, mime: j.mime, b64, cat: j.cat, thumb, ...ex }, { quiet: true });
+      removeTmp(j); apply(res);
+      if (j.fld) {   // an older Code.gs ignores the folder fields: set them with a normal update
+        const it = S.items.find(x => x.id === j.itemId);
+        if (it && !it.fld) { try { apply(await api('update', { id: j.itemId, patch: { fld: j.fld, fldName: j.fldName } }, { quiet: true })); } catch (e) {} }
+      }
+      toast('Saved to Hub', true);
     } else {
       const d = await api('dupload', fid ? { cur: j.parent, name: j.name, mime: j.mime, fid } : { cur: j.parent, name: j.name, mime: j.mime, b64 }, { quiet: true });
       D.cache[d.id] = d; if (S.view === 'drive' && D.id === d.id) setDrive(d);
@@ -161,8 +167,8 @@ const UP = (() => {
   }
 
   const api_ = {
-    add({ file, name, kind, cat, parent, tmpId }) {
-      const j = { id: uid(), name, size: file.size, mime: file.type || 'application/octet-stream', kind, cat: cat || '', parent: parent || '', file, tmpId, status: 'queued', pct: 0, offset: 0, session: null, ts: Date.now() };
+    add({ file, name, kind, cat, parent, tmpId, fld, fldName }) {
+      const j = { id: uid(), itemId: kind === 'hub' ? uid() : '', fld: fld || '', fldName: fldName || '', name, size: file.size, mime: file.type || 'application/octet-stream', kind, cat: cat || '', parent: parent || '', file, tmpId, status: 'queued', pct: 0, offset: 0, session: null, ts: Date.now() };
       jobs.push(j); save(); emit(); pump(); return j;
     },
     stream(file, name, parent) {   // awaited chunked upload for import (no queue, no activity row)
@@ -266,27 +272,36 @@ function bulkCopy(ids) {
   if (!text) { toast('No text items selected'); return; }
   navigator.clipboard.writeText(text).then(() => toast('Copied ' + ids.length + ' item' + (ids.length === 1 ? '' : 's'), true), () => toast('Could not copy'));
 }
-async function bulkDownload(ids) {
+async function bulkDownload(ids, zipName) {
   const sel = S.items.filter(it => ids.includes(it.id));
   const files = [...new Map(sel.filter(it => (it.type === 'file' || it.type === 'image') && it.fid).map(it => [it.fid, it])).values()];
   const texts = sel.filter(it => it.type === 'text' || it.type === 'rich');
-  if (files.length === 1 && !texts.length) return download(files[0]);
+  // Folders stay folders in the ZIP. One whole folder on its own becomes a ZIP named after it.
+  const folderName = id => zipSegment(window.HF ? HF.nameOf(id) : 'Folder');
+  const fids = new Set(sel.map(it => it.fld || ''));
+  if (!zipName && fids.size === 1 && !fids.has('') && S.items.every(x => !fids.has(x.fld) || x.deletedAt || x.pending || x.type === 'page' || ids.includes(x.id))) zipName = folderName([...fids][0]);
+  const dirs = new Map(), dirOf = it => {
+    if (zipName || !it.fld) return '';
+    if (!dirs.has(it.fld)) { const base = folderName(it.fld); let d = base, c = 1; while ([...dirs.values()].includes(d + '/')) d = base + ' (' + (++c) + ')'; dirs.set(it.fld, d + '/'); }
+    return dirs.get(it.fld);
+  };
+  if (files.length === 1 && !texts.length && !zipName) return download(files[0]);
   if (!files.length && !texts.length) return toast('Nothing to download');
   S.busy++; toast('Preparing ZIP…', true);
   try {
-    const used = new Set(), uniq = (n, seen = used) => { const m = /^(.*?)(\.[^.]*)?$/.exec(n); let k = n, c = 1; while (seen.has(k.toLowerCase())) k = m[1] + ' (' + (++c) + ')' + (m[2] || ''); seen.add(k.toLowerCase()); return k; };
+    const used = new Set(), uniq = (n, dir = '') => { const m = /^(.*?)(\.[^.]*)?$/.exec(n); let k = n, c = 1; while (used.has((dir + k).toLowerCase())) k = m[1] + ' (' + (++c) + ')' + (m[2] || ''); used.add((dir + k).toLowerCase()); return dir + k; };
     const entries = [];
     texts.forEach(it => {   // text and snippets: instant, no network
       const body = it.type === 'rich' ? (it.text || richPlainText(cleanHtml(it.html || ''))) : (it.text || '');
       const first = (it.comment || String(body).split('\n').find(l => l.trim()) || 'Text').trim().slice(0, 40);
-      entries.push({ name: uniq(zipSegment(first).trim() + '.txt'), bytes: new TextEncoder().encode(body) });
+      entries.push({ name: uniq(zipSegment(first).trim() + '.txt', dirOf(it)), bytes: new TextEncoder().encode(body) });
     });
     const fetched = await zipPool(files, 6, async it => {   // files: up to 6 downloads at once, cached blobs reused
       const blob = it.size > BIG_UPLOAD ? await fetchBig(it.fid, it.size, it.name, it.mime) : await loadBlob(it.fid);
       return { it, bytes: new Uint8Array(await blob.arrayBuffer()) };
     });
-    fetched.forEach(({ it, bytes }) => entries.push({ name: uniq(zipSegment(it.name || 'file'), used), bytes }));
-    triggerDownload(buildZip(entries), 'sync-hub-' + stamp() + '.zip');
+    fetched.forEach(({ it, bytes }) => entries.push({ name: uniq(zipSegment(it.name || 'file'), dirOf(it)), bytes }));
+    triggerDownload(buildZip(entries), (zipName ? zipSegment(zipName) : 'sync-hub-' + stamp()) + '.zip');
     toast('Downloaded ' + entries.length + ' item' + (entries.length === 1 ? '' : 's') + ' as one ZIP', true);
   } catch (err) { toast('Download incomplete: ' + err.message); }
   finally { S.busy--; }
@@ -305,6 +320,20 @@ async function zipFolderFiles(name, files) {   // files: [{ path: 'sub/dir/file.
   const blob = buildZip(entries);
   return new File([blob], zipSegment(name) + '.zip', { type: 'application/zip' });
 }
+/* Folders: every file keeps its own hub item (thumbnail, drag, download, all options). Items of one folder share a `_fld` name here
+   and a `fld` id once uploaded. Drive has real folders, so there a dropped folder is still zipped. */
+const MIME_BY_EXT = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml', pdf: 'application/pdf', txt: 'text/plain', md: 'text/markdown', json: 'application/json', csv: 'text/csv', zip: 'application/zip', mp4: 'video/mp4', mp3: 'audio/mpeg', wav: 'audio/wav' };
+function folderFiles(name, list) {   // list: [{ path, file | bytes }] -> File[] tagged with the folder name
+  const seen = new Set(), out = [];
+  for (const x of list) {
+    const leaf = String(x.path).split('/').pop(), m = /^(.*?)(\.[^.]*)?$/.exec(leaf); let n = leaf, c = 1;
+    while (seen.has(n.toLowerCase())) n = m[1] + ' (' + (++c) + ')' + (m[2] || '');
+    seen.add(n.toLowerCase());
+    const em = /\.([^.]+)$/.exec(leaf), type = x.file ? x.file.type : (em && MIME_BY_EXT[em[1].toLowerCase()]) || '';
+    const f = new File([x.file || x.bytes], n, { type }); f._fld = name; out.push(f);
+  }
+  return out;
+}
 /* Single entry point for every file drop in the app: plain files pass through, each folder becomes Folder.zip. */
 async function droppedFiles(dt) {
   const entries = [...(dt.items || [])].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);   // must be read before any await
@@ -313,11 +342,13 @@ async function droppedFiles(dt) {
   const files = [];
   for (const e of entries) {
     if (e.isFile) { const one = []; await walkEntry(e, [], one); files.push(...one.map(x => x.file)); continue; }
-    toast(`Zipping “${e.name}”…`);
     const out = []; await walkEntry(e, [], out);
-    const list = [];
-    for (const x of out) list.push({ path: [...x.path.slice(1), x.file.name].join('/'), bytes: new Uint8Array(await x.file.arrayBuffer()) });
-    try { files.push(await zipFolderFiles(e.name, list)); } catch (err) { toast(err.message); }
+    const rel = out.map(x => ({ path: [...x.path.slice(1), x.file.name].join('/'), file: x.file }));
+    if (S.view === 'drive') {
+      toast(`Zipping “${e.name}”…`);
+      const list = []; for (const x of rel) list.push({ path: x.path, bytes: new Uint8Array(await x.file.arrayBuffer()) });
+      try { files.push(await zipFolderFiles(e.name, list)); } catch (err) { toast(err.message); }
+    } else files.push(...folderFiles(e.name, rel));
   }
   return files;
 }
@@ -329,7 +360,7 @@ async function dropEntries(dt, cat) {
 async function quickFiles(o) {
   const files = [];
   for (const it of (o && o.items) || []) {
-    if (it.kind === 'folder') { try { files.push(await zipFolderFiles(it.name, it.files || [])); } catch (err) { toast(err.message); } }
+    if (it.kind === 'folder') files.push(...folderFiles(it.name, (it.files || []).map(f => ({ path: f.path, bytes: f.bytes }))));
     else files.push(new File([it.bytes], it.name, { type: it.type || '' }));
   }
   if (!files.length) return;
@@ -373,7 +404,7 @@ function EXTRA_CMDS() {
 /* ---------- Upload tray + injected toolbar buttons (built once, refreshed after every render) ---------- */
 function renderTray() {
   let box = document.getElementById('uptray');
-  if (!box) { box = document.createElement('aside'); box.id = 'uptray'; box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Uploads'); document.body.append(box); }
+  if (!box) { box = document.createElement('div'); box.id = 'uptray'; box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Uploads'); document.body.append(box); }
   const list = UP.list(); box.hidden = !list.length; if (!list.length) return;
   const sm = UP.summary(), waiting = UP.waiting();
   const title = sm.n ? `Uploading ${sm.n} file${sm.n === 1 ? '' : 's'}${sm.pct ? ' · ' + sm.pct + '%' : ''}` : waiting ? `${waiting} waiting` : 'Uploads';
